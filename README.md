@@ -8,7 +8,7 @@ A standalone Rust TUI workspace inspired by **Antigravity 2.0**, styled around t
 
 ```text
 +-----------------------------------------------------------------------------------+
-| [•••• GRAVITON [Atom]]  [Mode:Planning] [Hydrogen 4 94%] [API:Auto] [Split] [Lab]  |
+| [•••• GRAVITON [Atom]]  [Mode:Planning] [Hydrogen 4 · —] [API:Auto] [Split] [Lab]  |
 +-------------------+---------------------------------------+-----------------------+
 | + New Conversation| Chat: Graviton Workspace              | Auxiliary Pane        |
 | Chats Projects .. | v Overview (2/4 steps done)           | Agents Tasks Artifacts|
@@ -36,17 +36,19 @@ A standalone Rust TUI workspace inspired by **Antigravity 2.0**, styled around t
 - **Mouse & Keyboard Parity**
   - Every tab, sidebar item, tool card, approval button, Kanban card, modal, and Atom sprite is directly clickable.
   - Global `Ctrl` / `Alt` shortcuts include Russian keyboard layout fallbacks.
-- **Native Rust Agent Backend & Providers**
+- **Native Rust Agent Backend, Live Models & Quotas**
   - **Built-in Tool-Calling Loop**: Executes `run_command`, `read_file`, `write_file`, `edit_file`, `list_dir`, `grep_search`, `create_artifact`, `update_steps`, and `invoke_subagent` directly in Rust, honoring sandbox policies, allowlists/denylists, and interactive `[Approve]` / `[Deny]` gates.
   - **Multi-Provider (`Ctrl+P` / `/provider`)**: Auto-detects or configures local `llama-server` (`127.0.0.1:8080`, reading `~/.config/llama-server/api-key`), `GEMINI_API_KEY` (Gemini REST API), OpenAI-compatible endpoints, local Ollama (`11434`), or `agy` CLI.
-  - **Persistent Layout & Themes**: Panel visibility, active tabs, split view, active theme (`monochrome`, `atom-slate`, or custom `~/.config/graviton/themes/*.conf`), Atom skin, alignment, and provider settings persist in `~/.config/graviton/`.
+  - **Antigravity Backend Note**: Because the desktop Antigravity 2.0 Electron app does not expose a public standalone API for third-party Rust binaries, Google Antigravity account models and quotas are accessed via the documented `agy` CLI (`agy models`, `agy usage --json`, `agy -p`), while local/API models run directly through Graviton's native Rust engine without `agy`.
+  - **Live Model & Quota Sync (`Ctrl+M`, press `r` to sync)**: Fetches real models and quota percentages from `agy models` / `agy usage --json`, `~/.antigravity-atom/limits.json`, `/v1/models` (`llama-server` / Ollama / OpenAI), or `/v1beta/models` (Gemini API).
+  - **Persistent Layout & Themes**: Panel visibility, active tabs, split view, active theme (`monochrome` by default, `atom-slate`, or custom `~/.config/graviton/themes/*.conf`), Atom skin, alignment, and provider settings persist in `~/.config/graviton/`.
 
 ## Installation & Usage
 
 ### Prerequisites
 
 - Rust toolchain (`cargo`, `rustc`)
-- Optional: `agy` CLI in `$PATH` or `~/.local/bin/agy` for `--live` mode
+- At least one model provider: local `llama-server` / Ollama, `GEMINI_API_KEY`, `OPENAI_API_KEY`, or `agy` CLI (`~/.local/bin/agy`) for Google Antigravity account access
 
 ### Build & Run
 
@@ -65,7 +67,7 @@ graviton [OPTIONS]
   -s, --skin <SKIN>            Initial Atom mascot skin (v2, atom, chibi, base-qt, neon-cat)
   -t, --theme <THEME>          Theme name (monochrome, atom-slate, or custom theme)
       --install-theme <PATH>   Install a custom .conf theme into ~/.config/graviton/themes/
-      --live                   Start with live `agy -p` CLI backend enabled
+      --live                   Pin backend provider to `agy` CLI
   -h, --help                   Print help
 ```
 
@@ -87,7 +89,7 @@ graviton [OPTIONS]
 | `Ctrl+K` | Open Command Palette |
 | `Ctrl+L` | Open Atom Lab (Skin Studio) |
 | `Ctrl+N` | New Conversation |
-| `Ctrl+M` | Model Selection & Quota |
+| `Ctrl+M` | Model Selection & Quota (`r` to Sync) |
 | `Ctrl+P` | Provider Studio (`llama-server` / Gemini / OpenAI / `agy`) |
 | `Ctrl+T` | Theme Studio & Custom `.conf` Installer |
 | `Ctrl+O` | Cycle Agent Mode |
@@ -104,6 +106,25 @@ graviton [OPTIONS]
 ### Slash Commands
 
 `/plan`, `/swarm`, `/provider`, `/schedule`, `/automation`, `/run <cmd>`, `/atom`, `/skin <id>`, `/theme`, `/sleep`, `/boost`, `/grill-me`, `/compact`, `/teamwork`, `/learn`, `/split`, `/live`, `/clear`, `/help`
+
+### Custom Themes
+
+Create or install `.conf` themes in `~/.config/graviton/themes/` (or press `Ctrl+T` / run `/theme new <name>`):
+
+```ini
+name=My Monochrome
+bg_deep=#0b0d10
+bg_panel=#101318
+bg_card=#15191f
+bg_elevated=#1d222a
+border_subtle=#2c323c
+border_focus=#9ca6b6
+text_primary=#e0e4eb
+text_secondary=#a6aebc
+atom_cyan=#c0c8d4
+```
+
+Any omitted color keys fall back to the built-in `monochrome` palette.
 
 ## Development
 
