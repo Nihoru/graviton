@@ -1,6 +1,6 @@
 # Graviton
 
-A Rust TUI workspace inspired by **Antigravity 2.0**, styled around the **Atom** pixel mascot with full mouse interaction, keyboard shortcuts, and optional live `agy` CLI integration.
+A standalone Rust TUI workspace inspired by **Antigravity 2.0**, styled around the **Atom** pixel mascot with a native Rust agentic tool-calling backend, full mouse interaction, keyboard shortcuts, and custom themes.
 
 ---
 
@@ -8,7 +8,7 @@ A Rust TUI workspace inspired by **Antigravity 2.0**, styled around the **Atom**
 
 ```text
 +-----------------------------------------------------------------------------------+
-| [•••• GRAVITON [Atom]]  [Mode:Planning] [Hydrogen 4 94%] [agy:Sim] [Split] [Lab]  |
+| [•••• GRAVITON [Atom]]  [Mode:Planning] [Hydrogen 4 94%] [API:Auto] [Split] [Lab]  |
 +-------------------+---------------------------------------+-----------------------+
 | + New Conversation| Chat: Graviton Workspace              | Auxiliary Pane        |
 | Chats Projects .. | v Overview (2/4 steps done)           | Agents Tasks Artifacts|
@@ -25,7 +25,7 @@ A Rust TUI workspace inspired by **Antigravity 2.0**, styled around the **Atom**
 ## Features
 
 - **Full Antigravity 2.0 Surfaces**
-  - **Top Command Bar**: Switch agent modes (`Planning`, `Fast`, `Ask`, `Swarm`), select models and inspect quota (`Ctrl+M`), toggle `agy:Sim` / `agy:LIVE`, toggle Split Chat, and toggle side panels.
+  - **Top Command Bar**: Switch agent modes (`Planning`, `Fast`, `Ask`, `Swarm`), select models and inspect quota (`Ctrl+M`), configure LLM provider (`Ctrl+P`), toggle Split Chat, and toggle side panels.
   - **Left Sidebar**: Manage Conversations (with pinning), Projects & Workspaces, Scheduled Tasks / Cron Automations, Skills / Plugins / Rules / Hooks / MCPs (auto-discovered from `~/.gemini`), and Global / Project-Override Settings (`Tool Execution Policy`, `Terminal Sandbox`, `File Access`, `Internet Access`).
   - **Chat Canvas**: Collapsible Overview step checklist, Split Chat mode (`F4` / `/split`), expandable Tool Call blocks, interactive `[Approve]` / `[Deny]` command gates, `/` slash-command menu, and `@` workspace/skill/conversation mention menu.
   - **Right Auxiliary Pane**: Six tabs — `Agents` (Subagents), `Tasks` (Background Tasks), `Artifacts`, `Review` (live `git status` / `git diff`), `Term` (interactive shell runner), and `Swarm` (message board + clickable Sidecar Kanban).
@@ -36,12 +36,10 @@ A Rust TUI workspace inspired by **Antigravity 2.0**, styled around the **Atom**
 - **Mouse & Keyboard Parity**
   - Every tab, sidebar item, tool card, approval button, Kanban card, modal, and Atom sprite is directly clickable.
   - Global `Ctrl` / `Alt` shortcuts include Russian keyboard layout fallbacks.
-- **Themes & Session Memory**
-  - **Built-in Themes**: `monochrome` (default low-glare graphite/zinc theme) and `atom-slate`.
-  - **Custom Themes**: Install `.conf` themes via `Ctrl+T` (Theme Studio), `/theme install <path>`, `/theme new <name>`, `--install-theme <path>`, or drop files directly into `~/.config/graviton/themes/*.conf`.
-  - **Simulator (`agy:Sim`, default)**: Instant local simulation paired with real workspace indexing, real `git diff`, real `~/.gemini` skill discovery, and real terminal command execution.
-  - **Live Antigravity CLI (`--live` / `/live`)**: Streams responses line-by-line from `agy -p` with active `--mode` and `--sandbox` flags.
-  - **Persistent Layout**: Panel visibility, active tabs, split view, active theme, Atom skin, alignment, and active model are saved to `~/.config/graviton/state.conf` across sessions.
+- **Native Rust Agent Backend & Providers**
+  - **Built-in Tool-Calling Loop**: Executes `run_command`, `read_file`, `write_file`, `edit_file`, `list_dir`, `grep_search`, `create_artifact`, `update_steps`, and `invoke_subagent` directly in Rust, honoring sandbox policies, allowlists/denylists, and interactive `[Approve]` / `[Deny]` gates.
+  - **Multi-Provider (`Ctrl+P` / `/provider`)**: Auto-detects or configures local `llama-server` (`127.0.0.1:8080`, reading `~/.config/llama-server/api-key`), `GEMINI_API_KEY` (Gemini REST API), OpenAI-compatible endpoints, local Ollama (`11434`), or `agy` CLI.
+  - **Persistent Layout & Themes**: Panel visibility, active tabs, split view, active theme (`monochrome`, `atom-slate`, or custom `~/.config/graviton/themes/*.conf`), Atom skin, alignment, and provider settings persist in `~/.config/graviton/`.
 
 ## Installation & Usage
 
@@ -90,6 +88,7 @@ graviton [OPTIONS]
 | `Ctrl+L` | Open Atom Lab (Skin Studio) |
 | `Ctrl+N` | New Conversation |
 | `Ctrl+M` | Model Selection & Quota |
+| `Ctrl+P` | Provider Studio (`llama-server` / Gemini / OpenAI / `agy`) |
 | `Ctrl+T` | Theme Studio & Custom `.conf` Installer |
 | `Ctrl+O` | Cycle Agent Mode |
 | `Ctrl+B` / `F2` | Toggle Left Sidebar |
@@ -104,7 +103,7 @@ graviton [OPTIONS]
 
 ### Slash Commands
 
-`/plan`, `/swarm`, `/schedule`, `/automation`, `/run <cmd>`, `/atom`, `/skin <id>`, `/theme`, `/sleep`, `/boost`, `/grill-me`, `/compact`, `/teamwork`, `/learn`, `/split`, `/live`, `/clear`, `/help`
+`/plan`, `/swarm`, `/provider`, `/schedule`, `/automation`, `/run <cmd>`, `/atom`, `/skin <id>`, `/theme`, `/sleep`, `/boost`, `/grill-me`, `/compact`, `/teamwork`, `/learn`, `/split`, `/live`, `/clear`, `/help`
 
 ## Development
 

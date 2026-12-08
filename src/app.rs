@@ -1,3 +1,7 @@
+use crate::agent::{
+    AgentEvent, AgentTurnInput, ProviderConfig, ProviderKind, default_provider_path,
+    load_provider_config, run_agent_turn, save_provider_config, test_provider_connection,
+};
 use crate::atom::{
     AtomAlign, AtomSkinId, AtomState, SwarmMiniAtom, TintMode, detect_user_mood,
 };
@@ -13,9 +17,8 @@ use crate::workspace::{
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
-use std::io::{BufRead, BufReader};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
@@ -26,6 +29,11 @@ pub enum ClickAction {
     ToggleAux,
     ToggleSplit,
     ToggleLiveBackend,
+    OpenProviderConfig,
+    SelectProviderKind(ProviderKind),
+    SelectProviderField(usize),
+    TestProviderConnection,
+    SaveProviderConfig,
     OpenModelPicker,
     OpenThemePicker,
     CycleTheme,
@@ -120,6 +128,7 @@ pub enum ModalKind {
     CommandPalette,
     ModelPicker,
     ThemePicker,
+    ProviderConfig,
     Help,
     AtomContextMenu { x: u16, y: u16 },
     NewProject,
@@ -141,24 +150,7 @@ pub enum AsyncEvent {
         output: String,
         task_id: Option<String>,
     },
-    AgyLine {
-        conv_idx: usize,
-        line: String,
-    },
-    AgyFinished {
-        conv_idx: usize,
-        code: i32,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub struct SimTurn {
-    pub conv_idx: usize,
-    pub prompt: String,
-    pub stage: u8,
-    pub ticks_left: u16,
-    pub is_swarm: bool,
-    pub waiting_approval: bool,
+    Agent(AgentEvent),
 }
 
 #[derive(Debug, Clone)]
@@ -178,6 +170,7 @@ pub enum PaletteActionKind {
     OpenAtomLab,
     OpenModelPicker,
     OpenThemePicker,
+    OpenProviderConfig,
     CycleMode,
     FlipAtomSide,
     CycleAtomSkin,
@@ -232,6 +225,12 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         shortcut: "Ctrl+M",
         category: "Agent",
         kind: PaletteActionKind::OpenModelPicker,
+    },
+    PaletteCommand {
+        title: "Provider & API Backend (llama-server / Gemini / OpenAI)",
+        shortcut: "Ctrl+P",
+        category: "Agent",
+        kind: PaletteActionKind::OpenProviderConfig,
     },
     PaletteCommand {
         title: "Theme Picker & Install Custom Theme",
@@ -422,6 +421,14 @@ pub struct App {
     pub theme_input: String,
     pub theme_input_focused: bool,
 
+    // Native Rust Agent Backend & Provider
+    pub provider: ProviderConfig,
+    pub provider_path: Option<PathBuf>,
+    pub provider_field: usize,
+    pub provider_test_status: String,
+    pub agent_busy: bool,
+    pub pending_approvals: HashMap<usize, Sender<bool>>,
+
     // Runtime & mouse hit-testing
     pub hit_regions: Vec<HitRegion>,
     pub sidebar_rect: Rect,
@@ -430,7 +437,6 @@ pub struct App {
     pub status_toast: String,
     pub status_toast_ticks: u64,
 
-    pub sim_turn: Option<SimTurn>,
     pub state_path: Option<PathBuf>,
     pub tx: Sender<AsyncEvent>,
     pub rx: Receiver<AsyncEvent>,
@@ -604,6 +610,18 @@ impl App {
 
         let mut global_settings = GlobalSettings::default();
         global_settings.live_agy_backend = live_backend;
+        let provider_path = if state_path.is_some() {
+            default_provider_path()
+        } else {
+            None
+        };
+        let mut provider = provider_path
+            .as_deref()
+            .map(load_provider_config)
+            .unwrap_or_default();
+        if live_override {
+            provider.kind = ProviderKind::AgyCli;
+        }
 
         let models = ModelSpec::defaults();
         let active_model = saved.active_model.min(models.len().saturating_sub(1));
@@ -795,6 +813,13 @@ impl App {
             theme_input: String::new(),
             theme_input_focused: false,
 
+            provider,
+            provider_path,
+            provider_field: 0,
+            provider_test_status: String::new(),
+            agent_busy: false,
+            pending_approvals: HashMap::new(),
+
             hit_regions: Vec::with_capacity(128),
             sidebar_rect: Rect::default(),
             chat_rect: Rect::default(),
@@ -802,7 +827,6 @@ impl App {
             status_toast: String::new(),
             status_toast_ticks: 0,
 
-            sim_turn: None,
             state_path,
             tx,
             rx,
@@ -954,7 +978,7 @@ impl App {
             return AtomState::Dance;
         }
         if let Some(mood) = self.atom_mood_override {
-            if self.sim_turn.is_some() {
+            if self.agent_busy {
                 return mood;
             }
         }
@@ -1084,7 +1108,7 @@ impl App {
         }
         if self.atom_dance_ticks > 0 {
             self.atom_dance_ticks -= 1;
-            if self.atom_dance_ticks == 0 && self.sim_turn.is_none() {
+            if self.atom_dance_ticks == 0 && !self.agent_busy {
                 self.atom_state = AtomState::Idle;
             }
         }
@@ -1092,7 +1116,7 @@ impl App {
             self.status_toast_ticks -= 1;
         }
 
-        // Poll async events (shell commands / live agy)
+        // Poll async events (shell commands & native Rust agent backend)
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 AsyncEvent::ShellDone {
@@ -1147,65 +1171,171 @@ impl App {
                         45,
                     );
                 }
-                AsyncEvent::AgyLine { conv_idx, line } => {
-                    if let Some(conv) = self.conversations.get_mut(conv_idx) {
-                        if let Some(last) = conv.messages.last_mut()
-                            && matches!(last.kind, MessageKind::Assistant)
-                            && last.timestamp == "live"
-                        {
-                            if !last.text.is_empty() {
-                                last.text.push('\n');
-                            }
-                            last.text.push_str(&line);
-                        } else {
-                            let id = self.next_msg_id;
-                            self.next_msg_id += 1;
-                            conv.messages.push(ChatMessage {
-                                id,
-                                kind: MessageKind::Assistant,
-                                timestamp: "live".into(),
-                                text: line,
+                AsyncEvent::Agent(aev) => match aev {
+                    AgentEvent::Status {
+                        conv_idx,
+                        atom_state,
+                        speech,
+                    } => {
+                        self.atom_state = atom_state;
+                        self.set_atom_speech(speech, 45);
+                        if let Some(c) = self.conversations.get_mut(conv_idx) {
+                            c.status_badge = atom_state;
+                        }
+                    }
+                    AgentEvent::ToolExecuted {
+                        conv_idx,
+                        tool_name,
+                        target,
+                        status,
+                        output,
+                    } => {
+                        let msg_id = self.alloc_msg_id();
+                        if let Some(c) = self.conversations.get_mut(conv_idx) {
+                            c.messages.push(ChatMessage {
+                                id: msg_id,
+                                kind: MessageKind::ToolCall {
+                                    tool_name,
+                                    target,
+                                    status,
+                                    expanded: false,
+                                    output,
+                                },
+                                timestamp: "now".into(),
+                                text: String::new(),
                                 attachments: vec![],
                             });
                         }
                     }
-                    self.atom_state = AtomState::Typing;
-                }
-                AsyncEvent::AgyFinished { conv_idx, code } => {
-                    if let Some(conv) = self.conversations.get_mut(conv_idx) {
-                        conv.status_badge = if code == 0 {
-                            AtomState::Done
+                    AgentEvent::StepsUpdated { conv_idx, steps } => {
+                        if let Some(c) = self.conversations.get_mut(conv_idx) {
+                            c.steps = steps;
+                        }
+                    }
+                    AgentEvent::ArtifactCreated {
+                        title,
+                        kind,
+                        content,
+                    } => {
+                        let id = format!("art-{}", self.artifacts.len() + 1);
+                        let path = format!(
+                            "artifacts/{}.md",
+                            title.to_lowercase().replace(' ', "_")
+                        );
+                        self.artifacts.insert(
+                            0,
+                            ArtifactItem {
+                                id,
+                                title,
+                                kind,
+                                path,
+                                content,
+                            },
+                        );
+                        self.selected_artifact = 0;
+                        self.aux_tab = AuxTab::Artifacts;
+                    }
+                    AgentEvent::SubagentStarted { id, role, model } => {
+                        self.subagents.insert(
+                            0,
+                            SubagentItem {
+                                id,
+                                role: role.clone(),
+                                type_name: "native-agent".into(),
+                                model,
+                                variant: TintMode::Hydrogen,
+                                status: "running".into(),
+                                summary: format!("Working on {}", role),
+                            },
+                        );
+                        self.swarm_crew.push(SwarmMiniAtom {
+                            name: role,
+                            model_variant: match self.swarm_crew.len() % 3 {
+                                0 => TintMode::Hydrogen,
+                                1 => TintMode::Neon,
+                                _ => TintMode::Carbon,
+                            },
+                            state: AtomState::Working,
+                            progress: 0.3,
+                        });
+                    }
+                    AgentEvent::SubagentFinished { id, summary } => {
+                        if let Some(s) = self.subagents.iter_mut().find(|s| s.id == id) {
+                            s.status = "completed".into();
+                            s.summary = summary;
+                        }
+                    }
+                    AgentEvent::FilesMutated => {
+                        let cwd = self.active_project().path.clone();
+                        self.workspace_files = scan_workspace_files(&cwd, 120);
+                        let (br, diffs, is_git) = inspect_git_review(&cwd);
+                        self.git_branch = br;
+                        self.changed_files = diffs;
+                        self.is_git_repo = is_git;
+                    }
+                    AgentEvent::ApprovalRequired {
+                        conv_idx,
+                        command,
+                        reason,
+                        reply_tx,
+                    } => {
+                        let msg_id = self.alloc_msg_id();
+                        self.pending_approvals.insert(msg_id, reply_tx);
+                        if let Some(c) = self.conversations.get_mut(conv_idx) {
+                            c.messages.push(ChatMessage {
+                                id: msg_id,
+                                kind: MessageKind::Approval {
+                                    command,
+                                    reason,
+                                    state: ApprovalState::Pending,
+                                },
+                                timestamp: "now".into(),
+                                text: String::new(),
+                                attachments: vec![],
+                            });
+                            c.status_badge = AtomState::Approval;
+                        }
+                        self.atom_state = AtomState::Approval;
+                        self.set_atom_speech("Needs your OK!", 80);
+                    }
+                    AgentEvent::FinalReply { conv_idx, text, ok } => {
+                        self.agent_busy = false;
+                        self.swarm_crew.clear();
+                        let id = self.alloc_msg_id();
+                        if let Some(c) = self.conversations.get_mut(conv_idx) {
+                            c.messages.push(ChatMessage {
+                                id,
+                                kind: MessageKind::Assistant,
+                                timestamp: "now".into(),
+                                text,
+                                attachments: vec![],
+                            });
+                            c.status_badge = if ok {
+                                AtomState::Done
+                            } else {
+                                AtomState::Error
+                            };
+                        }
+                        if let Some(mood) = self.atom_mood_override.take() {
+                            self.atom_state = mood;
+                            self.set_atom_speech(mood.label(self.skin), 45);
                         } else {
-                            AtomState::Error
-                        };
+                            self.atom_state = if ok {
+                                AtomState::Done
+                            } else {
+                                AtomState::Error
+                            };
+                            self.set_atom_speech(
+                                if ok {
+                                    "Done! Click me to celebrate!"
+                                } else {
+                                    "Check message / Ctrl+P Provider"
+                                },
+                                45,
+                            );
+                        }
                     }
-                    self.atom_state = if code == 0 {
-                        AtomState::Done
-                    } else {
-                        AtomState::Error
-                    };
-                    self.atom_mood_override = None;
-                    self.set_atom_speech("Live agy turn finished!", 45);
-                }
-            }
-        }
-
-        // Advance simulated agent turn
-        if let Some(mut turn) = self.sim_turn.take() {
-            if turn.waiting_approval {
-                self.sim_turn = Some(turn);
-                return;
-            }
-            if turn.ticks_left > 0 {
-                turn.ticks_left -= 1;
-                if turn.is_swarm {
-                    for mini in &mut self.swarm_crew {
-                        mini.progress = (mini.progress + 0.03).min(1.0);
-                    }
-                }
-                self.sim_turn = Some(turn);
-            } else {
-                self.advance_sim_turn(turn);
+                },
             }
         }
     }
@@ -1214,149 +1344,6 @@ impl App {
         let id = self.next_msg_id;
         self.next_msg_id += 1;
         id
-    }
-
-    fn advance_sim_turn(&mut self, mut turn: SimTurn) {
-        let ci = turn.conv_idx;
-        if ci >= self.conversations.len() {
-            return;
-        }
-        match turn.stage {
-            0 => {
-                // Exploring workspace
-                self.atom_state = AtomState::Exploring;
-                self.set_atom_speech("Scanning workspace context…", 35);
-                if let Some(step) = self.conversations[ci].steps.get_mut(0) {
-                    step.status = StepStatus::InProgress;
-                }
-                turn.stage = 1;
-                turn.ticks_left = 14;
-                self.sim_turn = Some(turn);
-            }
-            1 => {
-                // Tool call + check policy
-                let id = self.alloc_msg_id();
-                let target = self
-                    .workspace_files
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "src/main.rs".into());
-                let proj_name = self.active_project().name.clone();
-                let files_count = self.workspace_files.len();
-                self.conversations[ci].messages.push(ChatMessage {
-                    id,
-                    kind: MessageKind::ToolCall {
-                        tool_name: "grep_search".into(),
-                        target,
-                        status: "done · 18ms".into(),
-                        expanded: false,
-                        output: format!(
-                            "Matched workspace symbols in {} ({} files indexed).",
-                            proj_name,
-                            files_count
-                        ),
-                    },
-                    timestamp: "now".into(),
-                    text: String::new(),
-                    attachments: vec![],
-                });
-                if let Some(step) = self.conversations[ci].steps.get_mut(0) {
-                    step.status = StepStatus::Done;
-                }
-                if let Some(step) = self.conversations[ci].steps.get_mut(1) {
-                    step.status = StepStatus::InProgress;
-                }
-                if turn.is_swarm {
-                    self.atom_state = AtomState::Delegating;
-                    self.set_atom_speech("Dispatching Swarm mini-Atoms!", 45);
-                    self.swarm_crew = vec![
-                        SwarmMiniAtom {
-                            name: "hydrogen-1".into(),
-                            model_variant: TintMode::Hydrogen,
-                            state: AtomState::Working,
-                            progress: 0.25,
-                        },
-                        SwarmMiniAtom {
-                            name: "neon-2".into(),
-                            model_variant: TintMode::Neon,
-                            state: AtomState::Running,
-                            progress: 0.20,
-                        },
-                        SwarmMiniAtom {
-                            name: "carbon-3".into(),
-                            model_variant: TintMode::Carbon,
-                            state: AtomState::Thinking,
-                            progress: 0.15,
-                        },
-                    ];
-                    self.swarm_board.push(SwarmBoardMessage {
-                        sender: "orchestrator".into(),
-                        target: "@all".into(),
-                        body: format!("Assigned slice for: {}", turn.prompt),
-                        time: "now".into(),
-                    });
-                } else {
-                    self.atom_state = AtomState::Typing;
-                    self.set_atom_speech("Drafting response…", 35);
-                }
-                turn.stage = 2;
-                turn.ticks_left = 18;
-                self.sim_turn = Some(turn);
-            }
-            2 => {
-                // Final assistant reply
-                let id = self.alloc_msg_id();
-                let proj_name = self.active_project().name.clone();
-                let mode_name = self.conversations[ci].mode.label();
-                let model_name = self.active_model().display_name;
-                let reply = if turn.is_swarm {
-                    format!(
-                        "[Swarm Orchestrator · {}]\nКоманда мини-Атомов (Hydrogen, Neon, Carbon) параллельно обработала запрос «{}».\n• Обновлена доска Swarm и Sidecar Kanban.\n• Статус инструментов: проверены файлы проекта `{}`.",
-                        model_name,
-                        turn.prompt,
-                        proj_name
-                    )
-                } else {
-                    format!(
-                        "[{} · {}]\nЗапрос «{}» обработан в проекте `{}` ({} файлов в индексе, git ветка `{}`).\nЕсли хочешь реальный вывод через установленный `agy` CLI — переключи `Live` в верхней шапке или выполни `/live`, а для реальной команды в терминале используй `/run <cmd>`.",
-                        mode_name,
-                        model_name,
-                        turn.prompt,
-                        proj_name,
-                        self.workspace_files.len(),
-                        self.git_branch
-                    )
-                };
-                self.conversations[ci].messages.push(ChatMessage {
-                    id,
-                    kind: MessageKind::Assistant,
-                    timestamp: "now".into(),
-                    text: reply,
-                    attachments: vec![],
-                });
-                for step in &mut self.conversations[ci].steps {
-                    step.status = StepStatus::Done;
-                }
-                self.conversations[ci].status_badge = AtomState::Done;
-                self.swarm_crew.clear();
-
-                // Update quota slightly for realism
-                if let Some(m) = self.models.get_mut(self.active_model)
-                    && m.quota_pct > 2
-                {
-                    m.quota_pct -= 1;
-                }
-
-                if let Some(mood) = self.atom_mood_override.take() {
-                    self.atom_state = mood;
-                    self.set_atom_speech(mood.label(self.skin), 50);
-                } else {
-                    self.atom_state = AtomState::Done;
-                    self.set_atom_speech("All done! Click me to celebrate!", 45);
-                }
-            }
-            _ => {}
-        }
     }
 
     pub fn submit_composer(&mut self) {
@@ -1373,7 +1360,6 @@ impl App {
             return;
         }
 
-        // Check quota sleep!
         if self.active_model().quota_pct == 0 {
             let id = self.alloc_msg_id();
             self.active_conv_mut().messages.push(ChatMessage {
@@ -1395,123 +1381,83 @@ impl App {
             kind: MessageKind::User,
             timestamp: "now".into(),
             text: raw.clone(),
-            attachments,
+            attachments: attachments.clone(),
         });
         self.active_conv_mut().scroll_from_bottom = 0;
 
-        // Mood reaction check (happy / angry / sad)
         if let Some(mood) = detect_user_mood(&raw) {
             self.atom_mood_override = Some(mood);
         }
 
-        // If Live agy CLI backend is enabled & binary exists
-        if self.global_settings.live_agy_backend
-            && let Some(bin) = self.agy_binary.clone()
-        {
-            let conv_idx = self.active_conv;
-            let cwd = self.active_project().path.clone();
-            let mode_arg = match self.active_conv().mode {
-                AgentMode::Planning => "plan",
-                AgentMode::Fast | AgentMode::Swarm => "auto",
-                AgentMode::Ask => "accept-edits",
-            };
-            let sandbox = if self.active_project().settings.override_enabled {
-                self.active_project().settings.sandbox_mode
-            } else {
-                self.global_settings.terminal_sandbox
-            };
-            let tx = self.tx.clone();
-            self.atom_state = AtomState::Thinking;
-            self.active_conv_mut().status_badge = AtomState::Thinking;
-            self.set_atom_speech("Streaming via agy CLI…", 60);
-            let prompt = raw;
-            thread::spawn(move || {
-                let mut cmd = std::process::Command::new(bin);
-                cmd.args(["-p", &prompt, "--output-format", "text", "--mode", mode_arg]);
-                if sandbox {
-                    cmd.arg("--sandbox");
-                }
-                cmd.current_dir(cwd)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
-
-                match cmd.spawn() {
-                    Ok(mut child) => {
-                        let stderr_handle = child.stderr.take().map(|err| {
-                            thread::spawn(move || {
-                                let mut buf = String::new();
-                                for line in BufReader::new(err).lines().map_while(Result::ok) {
-                                    if !buf.is_empty() {
-                                        buf.push('\n');
-                                    }
-                                    buf.push_str(&line);
-                                }
-                                buf
-                            })
-                        });
-
-                        let mut saw_stdout = false;
-                        if let Some(stdout) = child.stdout.take() {
-                            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                                saw_stdout = true;
-                                let _ = tx.send(AsyncEvent::AgyLine { conv_idx, line });
-                            }
-                        }
-
-                        let code = child.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
-                        if !saw_stdout
-                            && let Some(h) = stderr_handle
-                            && let Ok(err_txt) = h.join()
-                            && !err_txt.trim().is_empty()
-                        {
-                            for line in err_txt.lines().take(20) {
-                                let _ = tx.send(AsyncEvent::AgyLine {
-                                    conv_idx,
-                                    line: line.to_string(),
-                                });
-                            }
-                        }
-                        let _ = tx.send(AsyncEvent::AgyFinished { conv_idx, code });
-                    }
-                    Err(e) => {
-                        let _ = tx.send(AsyncEvent::AgyLine {
-                            conv_idx,
-                            line: format!("Failed to launch agy: {}", e),
-                        });
-                        let _ = tx.send(AsyncEvent::AgyFinished { conv_idx, code: -1 });
-                    }
-                }
-            });
-            return;
-        }
-
-        // Local Antigravity 2.0 interactive turn
-        let is_swarm = self.active_conv().mode == AgentMode::Swarm;
         let conv_idx = self.active_conv;
-        self.conversations[conv_idx].steps = vec![
-            OverviewStep {
-                title: "Gather workspace context".into(),
-                status: StepStatus::Pending,
-            },
-            OverviewStep {
-                title: if is_swarm {
-                    "Orchestrate Swarm mini-Atoms".into()
-                } else {
-                    "Synthesize solution".into()
-                },
-                status: StepStatus::Pending,
-            },
-        ];
+        let conv = &self.conversations[conv_idx];
+        let history: Vec<(String, String)> = conv
+            .messages
+            .iter()
+            .filter_map(|m| match m.kind {
+                MessageKind::User => Some(("user".into(), m.text.clone())),
+                MessageKind::Assistant => Some(("assistant".into(), m.text.clone())),
+                _ => None,
+            })
+            .collect();
+
+        let proj = self.active_project();
+        let policy = if proj.settings.override_enabled {
+            proj.settings.auto_exec
+        } else {
+            self.global_settings.tool_policy
+        };
+        let sandbox = if proj.settings.override_enabled {
+            proj.settings.sandbox_mode
+        } else {
+            self.global_settings.terminal_sandbox
+        };
+        let non_ws_access = if proj.settings.override_enabled {
+            proj.settings.file_access
+        } else {
+            self.global_settings.non_workspace_access
+        };
+        let enabled_skills: Vec<String> = self
+            .skills
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.name.clone())
+            .collect();
+
+        let req = AgentTurnInput {
+            conv_idx,
+            cwd: proj.path.clone(),
+            mode: conv.mode,
+            model_display: self.active_model().display_name.into(),
+            history,
+            user_prompt: raw,
+            attachments,
+            enabled_skills,
+            tool_policy: policy,
+            sandbox,
+            non_ws_access,
+            allowlist: self.global_settings.command_allowlist.clone(),
+            denylist: self.global_settings.command_denylist.clone(),
+            provider: self.provider.clone(),
+            agy_bin: self.agy_binary.clone(),
+        };
+
+        self.agent_busy = true;
         self.conversations[conv_idx].status_badge = AtomState::Thinking;
         self.atom_state = AtomState::Thinking;
-        self.set_atom_speech("Thinking…", 40);
-        self.sim_turn = Some(SimTurn {
-            conv_idx,
-            prompt: raw,
-            stage: 0,
-            ticks_left: 10,
-            is_swarm,
-            waiting_approval: false,
+        self.set_atom_speech("Thinking…", 45);
+
+        let outer_tx = self.tx.clone();
+        let (agent_tx, agent_rx) = mpsc::channel();
+        thread::spawn(move || {
+            for ev in agent_rx {
+                if outer_tx.send(AsyncEvent::Agent(ev)).is_err() {
+                    break;
+                }
+            }
+        });
+        thread::spawn(move || {
+            run_agent_turn(req, agent_tx);
         });
     }
 
@@ -1553,6 +1499,9 @@ impl App {
                 } else {
                     self.install_theme_from_path(arg);
                 }
+            }
+            "/provider" => {
+                self.dispatch_action(ClickAction::OpenProviderConfig);
             }
             "/sleep" => {
                 if let Some(idx) = self.models.iter().position(|m| m.quota_pct == 0) {
@@ -1751,16 +1700,16 @@ impl App {
     }
 
     pub fn toggle_live_backend(&mut self) {
-        if self.agy_binary.is_none() {
-            self.set_toast("`agy` binary not found — staying in local simulator mode");
-            return;
-        }
-        self.global_settings.live_agy_backend = !self.global_settings.live_agy_backend;
-        self.set_toast(if self.global_settings.live_agy_backend {
-            "Live `agy -p` CLI backend ENABLED"
+        if self.provider.kind == ProviderKind::AgyCli {
+            self.provider.kind = ProviderKind::Auto;
+            self.set_toast("Provider switched to Auto (llama-server / Gemini / OpenAI)");
         } else {
-            "Switched to Local Atom Simulator mode"
-        });
+            self.provider.kind = ProviderKind::AgyCli;
+            self.set_toast("Provider switched to agy CLI");
+        }
+        if let Some(p) = &self.provider_path {
+            save_provider_config(p, &self.provider);
+        }
     }
 
     fn open_new_automation_modal(&mut self) {
@@ -1789,7 +1738,38 @@ impl App {
                 self.split_chat = !self.split_chat;
             }
             ClickAction::ToggleLiveBackend => {
-                self.toggle_live_backend();
+                self.dispatch_action(ClickAction::OpenProviderConfig);
+            }
+            ClickAction::OpenProviderConfig => {
+                self.provider_test_status.clear();
+                self.modal = ModalKind::ProviderConfig;
+            }
+            ClickAction::SelectProviderKind(kind) => {
+                self.provider.kind = kind;
+                if kind == ProviderKind::LlamaServer && self.provider.base_url.contains("openai") {
+                    self.provider.base_url = "http://127.0.0.1:8080/v1".into();
+                } else if kind == ProviderKind::OpenAi && self.provider.base_url.contains("127.0.0.1:8080") {
+                    self.provider.base_url = "https://api.openai.com/v1".into();
+                    if self.provider.model == "gemini-2.5-flash" {
+                        self.provider.model = "gpt-4o-mini".into();
+                    }
+                } else if kind == ProviderKind::Gemini && self.provider.model == "gpt-4o-mini" {
+                    self.provider.model = "gemini-2.5-flash".into();
+                }
+            }
+            ClickAction::SelectProviderField(f) => {
+                self.provider_field = f;
+            }
+            ClickAction::TestProviderConnection => {
+                self.provider_test_status =
+                    test_provider_connection(&self.provider, self.agy_binary.as_deref());
+            }
+            ClickAction::SaveProviderConfig => {
+                if let Some(p) = &self.provider_path {
+                    save_provider_config(p, &self.provider);
+                }
+                self.modal = ModalKind::None;
+                self.set_toast(format!("Provider saved: {}", self.provider.kind.label()));
             }
             ClickAction::OpenModelPicker => {
                 self.modal = ModalKind::ModelPicker;
@@ -1973,10 +1953,12 @@ impl App {
             }
             ClickAction::ApproveAction(msg_idx, approved) => {
                 let mut cmd_to_run = None;
+                let mut msg_id = None;
                 if let Some(msg) = self.active_conv_mut().messages.get_mut(msg_idx)
                     && let MessageKind::Approval { command, state, .. } = &mut msg.kind
                     && *state == ApprovalState::Pending
                 {
+                    msg_id = Some(msg.id);
                     *state = if approved {
                         cmd_to_run = Some(command.clone());
                         ApprovalState::Approved
@@ -1984,7 +1966,15 @@ impl App {
                         ApprovalState::Denied
                     };
                 }
-                if let Some(cmd) = cmd_to_run {
+                if let Some(id) = msg_id
+                    && let Some(reply_tx) = self.pending_approvals.remove(&id)
+                {
+                    let _ = reply_tx.send(approved);
+                    if !approved {
+                        self.atom_state = AtomState::Canceled;
+                        self.set_atom_speech("Denied command execution.", 40);
+                    }
+                } else if let Some(cmd) = cmd_to_run {
                     self.spawn_shell_command(cmd);
                 } else {
                     self.atom_state = AtomState::Canceled;
@@ -2024,8 +2014,9 @@ impl App {
                 }
             }
             ClickAction::SendOrStop => {
-                if self.sim_turn.is_some() {
-                    self.sim_turn = None;
+                if self.agent_busy {
+                    self.agent_busy = false;
+                    self.pending_approvals.clear();
                     self.swarm_crew.clear();
                     self.atom_state = AtomState::Canceled;
                     self.set_atom_speech("Stopped turn.", 40);
@@ -2264,6 +2255,7 @@ impl App {
             PaletteActionKind::OpenAtomLab => self.dispatch_action(ClickAction::OpenAtomLab),
             PaletteActionKind::OpenModelPicker => self.dispatch_action(ClickAction::OpenModelPicker),
             PaletteActionKind::OpenThemePicker => self.dispatch_action(ClickAction::OpenThemePicker),
+            PaletteActionKind::OpenProviderConfig => self.dispatch_action(ClickAction::OpenProviderConfig),
             PaletteActionKind::CycleMode => self.dispatch_action(ClickAction::CycleMode),
             PaletteActionKind::FlipAtomSide => self.atom_align = self.atom_align.toggle(),
             PaletteActionKind::CycleAtomSkin => {
@@ -2340,6 +2332,14 @@ impl App {
                         self.modal = ModalKind::None;
                     } else {
                         self.dispatch_action(ClickAction::OpenThemePicker);
+                    }
+                    return;
+                }
+                KeyCode::Char('p' | 'з') => {
+                    if self.modal == ModalKind::ProviderConfig {
+                        self.modal = ModalKind::None;
+                    } else {
+                        self.dispatch_action(ClickAction::OpenProviderConfig);
                     }
                     return;
                 }
@@ -2666,6 +2666,45 @@ impl App {
                 }
                 _ => {}
             },
+            ModalKind::ProviderConfig => match key.code {
+                KeyCode::Tab => {
+                    self.provider_field = (self.provider_field + 1) % 3;
+                }
+                KeyCode::Left => {
+                    let i = ProviderKind::ALL
+                        .iter()
+                        .position(|&k| k == self.provider.kind)
+                        .unwrap_or(0);
+                    let next = ProviderKind::ALL[(i + ProviderKind::ALL.len() - 1) % ProviderKind::ALL.len()];
+                    self.dispatch_action(ClickAction::SelectProviderKind(next));
+                }
+                KeyCode::Right => {
+                    let i = ProviderKind::ALL
+                        .iter()
+                        .position(|&k| k == self.provider.kind)
+                        .unwrap_or(0);
+                    let next = ProviderKind::ALL[(i + 1) % ProviderKind::ALL.len()];
+                    self.dispatch_action(ClickAction::SelectProviderKind(next));
+                }
+                KeyCode::Enter => {
+                    self.dispatch_action(ClickAction::SaveProviderConfig);
+                }
+                KeyCode::Backspace => {
+                    match self.provider_field {
+                        0 => { self.provider.base_url.pop(); }
+                        1 => { self.provider.model.pop(); }
+                        _ => { self.provider.api_key.pop(); }
+                    }
+                }
+                KeyCode::Char(c) => {
+                    match self.provider_field {
+                        0 => self.provider.base_url.push(c),
+                        1 => self.provider.model.push(c),
+                        _ => self.provider.api_key.push(c),
+                    }
+                }
+                _ => {}
+            },
             _ => {
                 if key.code == KeyCode::Enter {
                     self.modal = ModalKind::None;
@@ -2708,7 +2747,7 @@ impl App {
 
         match key.code {
             KeyCode::Esc => {
-                if self.sim_turn.is_some() {
+                if self.agent_busy {
                     self.dispatch_action(ClickAction::SendOrStop);
                 }
             }
@@ -3026,6 +3065,7 @@ mod tests {
             ModalKind::CommandPalette,
             ModalKind::ModelPicker,
             ModalKind::ThemePicker,
+            ModalKind::ProviderConfig,
             ModalKind::Help,
             ModalKind::NewProject,
             ModalKind::NewAutomation,
@@ -3051,6 +3091,27 @@ mod tests {
         app.cursor_pos = app.input.len();
         app.submit_composer();
         assert_eq!(app.active_conv().mode, AgentMode::Swarm);
-        assert!(app.sim_turn.is_some());
+        assert!(app.agent_busy);
+    }
+
+    #[test]
+    fn provider_config_persists_cleanly() {
+        let tmp = std::env::temp_dir().join("graviton_test_provider.conf");
+        let _ = std::fs::remove_file(&tmp);
+
+        let cfg = ProviderConfig {
+            kind: ProviderKind::LlamaServer,
+            base_url: "http://127.0.0.1:8080/v1".into(),
+            model: "qwen4-35b".into(),
+            api_key: "secret-key".into(),
+        };
+        save_provider_config(&tmp, &cfg);
+        let loaded = load_provider_config(&tmp);
+        assert_eq!(loaded.kind, ProviderKind::LlamaServer);
+        assert_eq!(loaded.base_url, "http://127.0.0.1:8080/v1");
+        assert_eq!(loaded.model, "qwen4-35b");
+        assert_eq!(loaded.api_key, "secret-key");
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }

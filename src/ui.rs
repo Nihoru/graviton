@@ -1,3 +1,4 @@
+use crate::agent::ProviderKind;
 use crate::app::{App, ClickAction, ComposerPopup, HitRegion, ModalKind};
 use crate::atom::{AtomAlign, AtomState, inline_atom_spans, render_mini_atom, sprite_lines};
 use crate::model::*;
@@ -9,7 +10,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
 fn hit(app: &mut App, rect: Rect, action: ClickAction) {
-    let t = app.theme;
     if rect.width > 0 && rect.height > 0 {
         app.hit_regions.push(HitRegion { rect, action });
     }
@@ -101,7 +101,7 @@ fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         t.atom_cyan
     };
     let model_label = format!("{} {}%", model.short_name, model.quota_pct);
-    let is_live = app.global_settings.live_agy_backend;
+    let provider_label = format!("API:{}", app.provider.kind.short_label());
     let is_split = app.split_chat;
     let theme_label = format!("Theme:{}", app.active_theme_entry().name);
     let show_side = app.show_sidebar;
@@ -128,10 +128,10 @@ fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     draw_pill(mode_label, t.hydrogen_mint, t.bg_elevated, ClickAction::CycleMode);
     draw_pill(model_label, quota_color, t.bg_elevated, ClickAction::OpenModelPicker);
     draw_pill(
-        if is_live { "agy:LIVE" } else { "agy:Sim" }.into(),
-        if is_live { t.success } else { t.text_secondary },
+        provider_label,
+        t.atom_cyan,
         t.bg_elevated,
-        ClickAction::ToggleLiveBackend,
+        ClickAction::OpenProviderConfig,
     );
     draw_pill(
         if is_split { "Split:ON" } else { "Split" }.into(),
@@ -179,7 +179,6 @@ fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_workspace(frame: &mut Frame, app: &mut App, area: Rect) {
-    let t = app.theme;
     let mut constraints = Vec::new();
     if app.show_sidebar {
         constraints.push(Constraint::Length(31));
@@ -548,7 +547,6 @@ fn bool_lbl(v: bool) -> String {
 }
 
 fn render_center_canvas(frame: &mut Frame, app: &mut App, area: Rect) {
-    let t = app.theme;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1026,7 +1024,7 @@ fn render_prompt_bar_with_atom(frame: &mut Frame, app: &mut App, area: Rect) {
     add_btn(" + Attach ", t.text_secondary, t.bg_elevated, ClickAction::AttachDemoFile);
     add_btn(" ⚛ Lab ", t.purple, t.bg_elevated, ClickAction::OpenAtomLab);
 
-    let send_lbl = if app.sim_turn.is_some() {
+    let send_lbl = if app.agent_busy {
         " ■ Stop (Esc) "
     } else {
         " ▶ Send (Enter) "
@@ -1038,7 +1036,7 @@ fn render_prompt_bar_with_atom(frame: &mut Frame, app: &mut App, area: Rect) {
             Paragraph::new(Line::from(Span::styled(
                 send_lbl,
                 Style::default()
-                    .fg(if app.sim_turn.is_some() { t.error } else { t.atom_cyan })
+                    .fg(if app.agent_busy { t.error } else { t.atom_cyan })
                     .bg(t.bg_elevated)
                     .add_modifier(Modifier::BOLD),
             ))),
@@ -1510,13 +1508,13 @@ fn render_bottom_bar(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_modal(frame: &mut Frame, app: &mut App, area: Rect) {
-    let t = app.theme;
     match app.modal {
         ModalKind::None => {}
         ModalKind::AtomLab => render_atom_lab_modal(frame, app, area),
         ModalKind::CommandPalette => render_palette_modal(frame, app, area),
         ModalKind::ModelPicker => render_model_picker_modal(frame, app, area),
         ModalKind::ThemePicker => render_theme_picker_modal(frame, app, area),
+        ModalKind::ProviderConfig => render_provider_modal(frame, app, area),
         ModalKind::Help => render_help_modal(frame, app, area),
         ModalKind::AtomContextMenu { x, y } => render_atom_context_menu(frame, app, area, x, y),
         ModalKind::NewProject | ModalKind::NewAutomation => render_input_modal(frame, app, area),
@@ -1900,6 +1898,7 @@ fn render_help_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         Line::from(Span::styled("Keyboard Shortcuts:", Style::default().fg(t.hydrogen_mint).add_modifier(Modifier::BOLD))),
         Line::from("  • Ctrl+K : Command Palette        • Ctrl+L : Open Atom Lab"),
         Line::from("  • Ctrl+N : New Conversation       • Ctrl+M : Model Selection & Quota"),
+        Line::from("  • Ctrl+P : Provider & API Backend (llama-server / Gemini / OpenAI / agy)"),
         Line::from("  • Ctrl+T : Theme Picker & Install Custom .conf Themes"),
         Line::from("  • Ctrl+B or F2 : Toggle Left Sidebar"),
         Line::from("  • Ctrl+E, Ctrl+], Ctrl+\\, or F3 : Toggle Right Auxiliary Pane"),
@@ -1908,7 +1907,7 @@ fn render_help_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         Line::from("  • Tab    : Cycle Focus Panes      • F1 : Toggle Help   • Ctrl+Q : Quit"),
         Line::from(""),
         Line::from(Span::styled("Try Slash Commands in Prompt Bar:", Style::default().fg(t.purple).add_modifier(Modifier::BOLD))),
-        Line::from("  `/swarm`, `/plan`, `/theme`, `/run ls -la`, `/sleep`, `/atom`, `/split`, `/live`"),
+        Line::from("  `/swarm`, `/plan`, `/provider`, `/theme`, `/run ls -la`, `/sleep`, `/atom`, `/split`"),
     ];
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
@@ -1918,6 +1917,153 @@ fn render_help_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         close_r,
     );
     hit(app, close_r, ClickAction::CloseModal);
+}
+
+fn render_provider_modal(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let rect = centered_rect(area, 70, 62);
+    frame.render_widget(Clear, rect);
+    let block = Block::default()
+        .title(Span::styled(
+            " Provider & Native Rust Agent Backend (Ctrl+P) ",
+            Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(t.atom_cyan))
+        .style(Style::default().bg(t.bg_card));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3), // Provider kind buttons
+            Constraint::Length(7), // URL, Model, API Key fields
+            Constraint::Length(2), // Test / Save buttons + status
+            Constraint::Min(1),    // Info
+        ])
+        .split(inner);
+
+    // Provider tabs row
+    let mut px = chunks[0].x + 1;
+    let py = chunks[0].y + 1;
+    for kind in ProviderKind::ALL {
+        let active = app.provider.kind == kind;
+        let lbl = format!(" {} ", kind.short_label());
+        let w = lbl.chars().count() as u16;
+        if px + w >= chunks[0].x + chunks[0].width {
+            break;
+        }
+        let r = Rect::new(px, py, w, 1);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                lbl,
+                Style::default()
+                    .fg(if active { t.atom_cyan } else { t.text_secondary })
+                    .bg(if active { t.bg_selected } else { t.bg_elevated })
+                    .add_modifier(if active { Modifier::BOLD } else { Modifier::empty() }),
+            ))),
+            r,
+        );
+        hit(app, r, ClickAction::SelectProviderKind(kind));
+        px += w + 1;
+    }
+
+    // Input fields: 0 Base URL, 1 Model ID, 2 API Key
+    let masked_key = if app.provider.api_key.is_empty() {
+        "(optional for local llama-server; or uses GEMINI_API_KEY / ~/.config/llama-server/api-key)".to_string()
+    } else if app.provider.api_key.len() <= 6 {
+        "*".repeat(app.provider.api_key.len())
+    } else {
+        format!(
+            "{}***{}",
+            &app.provider.api_key[..3],
+            &app.provider.api_key[app.provider.api_key.len() - 3..]
+        )
+    };
+    let fields = [
+        ("Base URL", app.provider.base_url.clone()),
+        ("Model ID", app.provider.model.clone()),
+        ("API Key ", masked_key),
+    ];
+    let focused_field = app.provider_field;
+    for (idx, (lbl, val)) in fields.iter().enumerate() {
+        let y = chunks[1].y + (idx as u16) * 2;
+        if y >= chunks[1].y + chunks[1].height {
+            break;
+        }
+        let focused = focused_field == idx;
+        let r = Rect::new(chunks[1].x + 1, y, chunks[1].width.saturating_sub(2), 1);
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!("{}: ", lbl),
+                    Style::default()
+                        .fg(if focused { t.atom_cyan } else { t.text_muted })
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    val.clone(),
+                    Style::default()
+                        .fg(t.text_primary)
+                        .bg(if focused { t.bg_selected } else { t.bg_input }),
+                ),
+            ])),
+            r,
+        );
+        hit(app, r, ClickAction::SelectProviderField(idx));
+    }
+
+    // Action buttons
+    let test_r = Rect::new(chunks[2].x + 1, chunks[2].y, 19, 1);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "[ Test Connection ]",
+            Style::default().fg(t.hydrogen_mint).bg(t.bg_elevated).add_modifier(Modifier::BOLD),
+        ))),
+        test_r,
+    );
+    hit(app, test_r, ClickAction::TestProviderConnection);
+
+    let save_r = Rect::new(chunks[2].x + 22, chunks[2].y, 10, 1);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "[ Save ]",
+            Style::default().fg(t.atom_cyan).bg(t.bg_elevated).add_modifier(Modifier::BOLD),
+        ))),
+        save_r,
+    );
+    hit(app, save_r, ClickAction::SaveProviderConfig);
+
+    let close_r = Rect::new(chunks[2].x + chunks[2].width.saturating_sub(10), chunks[2].y, 9, 1);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled("[ Close ]", Style::default().fg(t.error)))),
+        close_r,
+    );
+    hit(app, close_r, ClickAction::CloseModal);
+
+    let info_text = if app.provider_test_status.is_empty() {
+        format!(
+            "Selected: {}\n\
+             Auto mode checks in order:\n\
+               1. Local llama-server (http://127.0.0.1:8080/v1, reads ~/.config/llama-server/api-key)\n\
+               2. GEMINI_API_KEY / GOOGLE_API_KEY (native Gemini tool-calling)\n\
+               3. OPENAI_BASE_URL / OPENAI_API_KEY\n\
+               4. Local Ollama (http://127.0.0.1:11434/v1)\n\
+               5. agy CLI fallback\n\
+             Tab: Next field · Left/Right: Switch provider · Enter: Save",
+            app.provider.kind.label()
+        )
+    } else {
+        format!("Status: {}", app.provider_test_status)
+    };
+    frame.render_widget(
+        Paragraph::new(info_text)
+            .style(Style::default().fg(t.text_secondary))
+            .wrap(Wrap { trim: false }),
+        chunks[3],
+    );
 }
 
 fn render_theme_picker_modal(frame: &mut Frame, app: &mut App, area: Rect) {
