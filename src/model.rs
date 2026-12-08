@@ -520,6 +520,11 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
         desc: "Switch Atom mascot skin immediately",
     },
     SlashCommandDef {
+        cmd: "/theme",
+        args_hint: "[name|install <path>|new <name>]",
+        desc: "Switch UI theme or install custom .conf theme",
+    },
+    SlashCommandDef {
         cmd: "/sleep",
         args_hint: "",
         desc: "Simulate 0% quota so Atom takes a nap (Zzz)",

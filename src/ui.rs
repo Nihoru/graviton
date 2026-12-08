@@ -1,7 +1,7 @@
 use crate::app::{App, ClickAction, ComposerPopup, HitRegion, ModalKind};
 use crate::atom::{AtomAlign, AtomState, inline_atom_spans, render_mini_atom, sprite_lines};
 use crate::model::*;
-use crate::theme::{ATOM_THEME as T, BEANIE_RAINBOW};
+use crate::theme::BEANIE_RAINBOW;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -9,17 +9,19 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
 fn hit(app: &mut App, rect: Rect, action: ClickAction) {
+    let t = app.theme;
     if rect.width > 0 && rect.height > 0 {
         app.hit_regions.push(HitRegion { rect, action });
     }
 }
 
 pub fn render(frame: &mut Frame, app: &mut App) {
+    let t = app.theme;
     app.hit_regions.clear();
     let area = frame.area();
 
     // Fill deep Atom midnight canvas
-    frame.render_widget(Block::default().style(Style::default().bg(T.bg_deep)), area);
+    frame.render_widget(Block::default().style(Style::default().bg(t.bg_deep)), area);
 
     let root = Layout::default()
         .direction(Direction::Vertical)
@@ -39,10 +41,11 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 }
 
 fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let block = Block::default()
         .borders(Borders::BOTTOM)
-        .border_style(Style::default().fg(T.border_subtle))
-        .style(Style::default().bg(T.bg_panel));
+        .border_style(Style::default().fg(t.border_subtle))
+        .style(Style::default().bg(t.bg_panel));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -52,22 +55,33 @@ fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    // Pastel beanie dots + calm Brand
+    // Brand header dots (greyscale in monochrome, pastel otherwise)
+    let is_mono = app.active_theme_entry().id == "monochrome";
     let mut brand_spans = Vec::new();
-    for c in BEANIE_RAINBOW.iter().take(4) {
-        brand_spans.push(Span::styled("•", Style::default().fg(*c)));
+    for (idx, c) in BEANIE_RAINBOW.iter().take(4).enumerate() {
+        let dot_col = if is_mono {
+            match idx {
+                0 => t.text_muted,
+                1 => t.carbon_silver,
+                2 => t.text_secondary,
+                _ => t.text_primary,
+            }
+        } else {
+            *c
+        };
+        brand_spans.push(Span::styled("•", Style::default().fg(dot_col)));
     }
     brand_spans.push(Span::styled(
         " GRAVITON ",
         Style::default()
-            .fg(T.text_primary)
+            .fg(t.text_primary)
             .add_modifier(Modifier::BOLD),
     ));
     brand_spans.push(Span::styled(
         "[Atom]",
         Style::default()
-            .fg(T.atom_cyan)
-            .bg(T.bg_elevated)
+            .fg(t.atom_cyan)
+            .bg(t.bg_elevated)
             .add_modifier(Modifier::BOLD),
     ));
     let brand_w = 21u16.min(inner.width.saturating_sub(2));
@@ -80,15 +94,16 @@ fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     let mode_label = format!("Mode:{}", app.active_conv().mode.label());
     let model = app.active_model().clone();
     let quota_color = if model.quota_pct == 0 {
-        T.error
+        t.error
     } else if model.quota_pct < 30 {
-        T.warning
+        t.warning
     } else {
-        T.atom_cyan
+        t.atom_cyan
     };
     let model_label = format!("{} {}%", model.short_name, model.quota_pct);
     let is_live = app.global_settings.live_agy_backend;
     let is_split = app.split_chat;
+    let theme_label = format!("Theme:{}", app.active_theme_entry().name);
     let show_side = app.show_sidebar;
     let show_aux = app.show_aux;
 
@@ -110,49 +125,50 @@ fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         x += w + 1;
     };
 
-    draw_pill(mode_label, T.hydrogen_mint, T.bg_elevated, ClickAction::CycleMode);
-    draw_pill(model_label, quota_color, T.bg_elevated, ClickAction::OpenModelPicker);
+    draw_pill(mode_label, t.hydrogen_mint, t.bg_elevated, ClickAction::CycleMode);
+    draw_pill(model_label, quota_color, t.bg_elevated, ClickAction::OpenModelPicker);
     draw_pill(
         if is_live { "agy:LIVE" } else { "agy:Sim" }.into(),
-        if is_live { T.success } else { T.text_secondary },
-        T.bg_elevated,
+        if is_live { t.success } else { t.text_secondary },
+        t.bg_elevated,
         ClickAction::ToggleLiveBackend,
     );
     draw_pill(
         if is_split { "Split:ON" } else { "Split" }.into(),
-        if is_split { T.orchestrator_gold } else { T.text_secondary },
-        T.bg_elevated,
+        if is_split { t.orchestrator_gold } else { t.text_secondary },
+        t.bg_elevated,
         ClickAction::ToggleSplit,
     );
-    draw_pill("Atom Lab".into(), T.purple, T.bg_elevated, ClickAction::OpenAtomLab);
-    draw_pill("Cmd ^K".into(), T.text_secondary, T.bg_elevated, ClickAction::OpenCommandPalette);
+    draw_pill("Atom Lab".into(), t.purple, t.bg_elevated, ClickAction::OpenAtomLab);
+    draw_pill(theme_label, t.text_secondary, t.bg_elevated, ClickAction::OpenThemePicker);
+    draw_pill("Cmd ^K".into(), t.text_secondary, t.bg_elevated, ClickAction::OpenCommandPalette);
     draw_pill(
         if show_side { "◀Side" } else { "▶Side" }.into(),
-        T.text_secondary,
-        T.bg_elevated,
+        t.text_secondary,
+        t.bg_elevated,
         ClickAction::ToggleSidebar,
     );
     draw_pill(
         if show_aux { "Aux▶" } else { "Aux◀" }.into(),
-        T.text_secondary,
-        T.bg_elevated,
+        t.text_secondary,
+        t.bg_elevated,
         ClickAction::ToggleAux,
     );
-    draw_pill("?".into(), T.atom_cyan, T.bg_elevated, ClickAction::OpenHelp);
+    draw_pill("?".into(), t.atom_cyan, t.bg_elevated, ClickAction::OpenHelp);
 
     // Second row inside top bar: breadcrumb + active project + quick hint
     if inner.height >= 2 {
         let proj = app.active_project();
         let conv = app.active_conv();
         let row2 = Line::from(vec![
-            Span::styled(" Project: ", Style::default().fg(T.text_muted)),
-            Span::styled(&proj.name, Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD)),
-            Span::styled(format!(" ({}) ", proj.branch), Style::default().fg(T.hydrogen_mint)),
-            Span::styled("· Chat: ", Style::default().fg(T.text_muted)),
-            Span::styled(&conv.title, Style::default().fg(T.text_primary)),
+            Span::styled(" Project: ", Style::default().fg(t.text_muted)),
+            Span::styled(&proj.name, Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" ({}) ", proj.branch), Style::default().fg(t.hydrogen_mint)),
+            Span::styled("· Chat: ", Style::default().fg(t.text_muted)),
+            Span::styled(&conv.title, Style::default().fg(t.text_primary)),
             Span::styled(
                 format!(" · Skin: {} ", app.skin.name()),
-                Style::default().fg(T.purple),
+                Style::default().fg(t.purple),
             ),
         ]);
         frame.render_widget(
@@ -163,6 +179,7 @@ fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_workspace(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let mut constraints = Vec::new();
     if app.show_sidebar {
         constraints.push(Constraint::Length(31));
@@ -199,16 +216,17 @@ fn render_workspace(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let focused = app.focus == FocusPane::Sidebar;
     let block = Block::default()
         .title(Span::styled(
             format!(" {} ", app.sidebar_section.title()),
-            T.title_style(focused),
+            t.title_style(focused),
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(T.border_style(focused))
-        .style(Style::default().bg(T.bg_panel));
+        .border_style(t.border_style(focused))
+        .style(Style::default().bg(t.bg_panel));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height < 4 || inner.width < 10 {
@@ -230,8 +248,8 @@ fn render_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         Paragraph::new(Line::from(Span::styled(
             " + New Conversation  (Ctrl+N) ",
             Style::default()
-                .fg(T.atom_cyan)
-                .bg(T.bg_elevated)
+                .fg(t.atom_cyan)
+                .bg(t.bg_elevated)
                 .add_modifier(Modifier::BOLD),
         ))),
         new_btn,
@@ -254,10 +272,10 @@ fn render_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                 format!("{} ", lbl),
                 if active {
                     Style::default()
-                        .fg(T.atom_cyan)
+                        .fg(t.atom_cyan)
                         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
                 } else {
-                    Style::default().fg(T.text_muted)
+                    Style::default().fg(t.text_muted)
                 },
             ))),
             r,
@@ -277,6 +295,7 @@ fn render_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_sidebar_conversations(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let mut y = area.y;
     for i in 0..app.conversations.len() {
         if y + 2 > area.y + area.height {
@@ -285,23 +304,23 @@ fn render_sidebar_conversations(frame: &mut Frame, app: &mut App, area: Rect) {
         let active = i == app.active_conv;
         let conv = &app.conversations[i];
         let row_rect = Rect::new(area.x, y, area.width, 2);
-        let bg = if active { T.bg_selected } else { T.bg_panel };
+        let bg = if active { t.bg_selected } else { t.bg_panel };
         frame.render_widget(Block::default().style(Style::default().bg(bg)), row_rect);
 
         let pin = if conv.pinned { "★ " } else { "  " };
         let title_line = Line::from(vec![
-            Span::styled(pin, Style::default().fg(T.orchestrator_gold)),
+            Span::styled(pin, Style::default().fg(t.orchestrator_gold)),
             Span::styled("● ", Style::default().fg(conv.status_badge.label_color())),
             Span::styled(
                 conv.title.clone(),
                 Style::default()
-                    .fg(if active { T.text_primary } else { T.text_secondary })
+                    .fg(if active { t.text_primary } else { t.text_secondary })
                     .add_modifier(if active { Modifier::BOLD } else { Modifier::empty() }),
             ),
         ]);
         let sub_line = Line::from(Span::styled(
             format!("   {} · {} · {} msgs", conv.project_name, conv.mode.label(), conv.messages.len()),
-            Style::default().fg(T.text_muted),
+            Style::default().fg(t.text_muted),
         ));
         frame.render_widget(Paragraph::new(title_line), Rect::new(area.x, y, area.width, 1));
         frame.render_widget(Paragraph::new(sub_line), Rect::new(area.x, y + 1, area.width, 1));
@@ -314,12 +333,13 @@ fn render_sidebar_conversations(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_sidebar_projects(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let mut y = area.y;
     let add_rect = Rect::new(area.x, y, area.width, 1);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             " [+ Open Workspace Folder] ",
-            Style::default().fg(T.hydrogen_mint).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.hydrogen_mint).add_modifier(Modifier::BOLD),
         ))),
         add_rect,
     );
@@ -331,15 +351,15 @@ fn render_sidebar_projects(frame: &mut Frame, app: &mut App, area: Rect) {
             break;
         }
         let p = &app.projects[i];
-        let bg = if p.active { T.bg_selected } else { T.bg_panel };
+        let bg = if p.active { t.bg_selected } else { t.bg_panel };
         let r = Rect::new(area.x, y, area.width, 2);
         frame.render_widget(Block::default().style(Style::default().bg(bg)), r);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(if p.active { "▸ " } else { "  " }, Style::default().fg(T.atom_cyan)),
+                Span::styled(if p.active { "▸ " } else { "  " }, Style::default().fg(t.atom_cyan)),
                 Span::styled(
                     p.name.clone(),
-                    Style::default().fg(T.text_primary).add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.text_primary).add_modifier(Modifier::BOLD),
                 ),
             ])),
             Rect::new(area.x, y, area.width, 1),
@@ -347,7 +367,7 @@ fn render_sidebar_projects(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 format!("  {} · {} files", p.branch, p.file_count),
-                Style::default().fg(T.text_muted),
+                Style::default().fg(t.text_muted),
             ))),
             Rect::new(area.x, y + 1, area.width, 1),
         );
@@ -357,12 +377,13 @@ fn render_sidebar_projects(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_sidebar_automations(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let mut y = area.y;
     let add_rect = Rect::new(area.x, y, area.width, 1);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             " [+ New Scheduled Task] ",
-            Style::default().fg(T.hydrogen_mint).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.hydrogen_mint).add_modifier(Modifier::BOLD),
         ))),
         add_rect,
     );
@@ -377,14 +398,14 @@ fn render_sidebar_automations(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 a.name.clone(),
-                Style::default().fg(T.text_primary).add_modifier(Modifier::BOLD),
+                Style::default().fg(t.text_primary).add_modifier(Modifier::BOLD),
             ))),
             Rect::new(area.x, y, area.width, 1),
         );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 format!("{} · {}", a.schedule, a.next_run),
-                Style::default().fg(T.text_muted),
+                Style::default().fg(t.text_muted),
             ))),
             Rect::new(area.x, y + 1, area.width, 1),
         );
@@ -392,7 +413,7 @@ fn render_sidebar_automations(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 if a.enabled { "[ ON  ]" } else { "[ OFF ]" },
-                Style::default().fg(if a.enabled { T.success } else { T.text_muted }),
+                Style::default().fg(if a.enabled { t.success } else { t.text_muted }),
             ))),
             toggle_r,
         );
@@ -402,7 +423,7 @@ fn render_sidebar_automations(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "[▶ Run]",
-                Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD),
+                Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD),
             ))),
             run_r,
         );
@@ -412,6 +433,7 @@ fn render_sidebar_automations(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_sidebar_skills(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let mut y = area.y;
     for i in 0..app.skills.len() {
         if y + 2 > area.y + area.height {
@@ -419,28 +441,28 @@ fn render_sidebar_skills(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         let sk = &app.skills[i];
         let tag_col = match sk.kind {
-            SkillKind::Skill => T.atom_cyan,
-            SkillKind::Plugin => T.purple,
-            SkillKind::Rule => T.warning,
-            SkillKind::Hook => T.hydrogen_mint,
-            SkillKind::Mcp => T.neon_pink,
+            SkillKind::Skill => t.atom_cyan,
+            SkillKind::Plugin => t.purple,
+            SkillKind::Rule => t.warning,
+            SkillKind::Hook => t.hydrogen_mint,
+            SkillKind::Mcp => t.neon_pink,
         };
         let row_r = Rect::new(area.x, y, area.width, 2);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(
                     if sk.enabled { "[✓] " } else { "[ ] " },
-                    Style::default().fg(if sk.enabled { T.success } else { T.text_muted }),
+                    Style::default().fg(if sk.enabled { t.success } else { t.text_muted }),
                 ),
                 Span::styled(format!("{} ", sk.kind.tag()), Style::default().fg(tag_col).add_modifier(Modifier::BOLD)),
-                Span::styled(sk.name.clone(), Style::default().fg(T.text_primary)),
+                Span::styled(sk.name.clone(), Style::default().fg(t.text_primary)),
             ])),
             Rect::new(area.x, y, area.width, 1),
         );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 format!("    {}", sk.description),
-                Style::default().fg(T.text_muted),
+                Style::default().fg(t.text_muted),
             ))),
             Rect::new(area.x, y + 1, area.width, 1),
         );
@@ -450,6 +472,7 @@ fn render_sidebar_skills(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_sidebar_settings(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let mut y = area.y;
     if area.height < 4 {
         return;
@@ -462,7 +485,7 @@ fn render_sidebar_settings(frame: &mut Frame, app: &mut App, area: Rect) {
         Paragraph::new(Line::from(Span::styled(
             "[ Global ]",
             Style::default()
-                .fg(if !app.settings_project_scope { T.atom_cyan } else { T.text_muted })
+                .fg(if !app.settings_project_scope { t.atom_cyan } else { t.text_muted })
                 .add_modifier(Modifier::BOLD),
         ))),
         g_rect,
@@ -471,7 +494,7 @@ fn render_sidebar_settings(frame: &mut Frame, app: &mut App, area: Rect) {
         Paragraph::new(Line::from(Span::styled(
             "[ Project Ovr ]",
             Style::default()
-                .fg(if app.settings_project_scope { T.atom_cyan } else { T.text_muted })
+                .fg(if app.settings_project_scope { t.atom_cyan } else { t.text_muted })
                 .add_modifier(Modifier::BOLD),
         ))),
         p_rect,
@@ -490,6 +513,7 @@ fn render_sidebar_settings(frame: &mut Frame, app: &mut App, area: Rect) {
             ("Notify".into(), bool_lbl(gs.notifications), ClickAction::ToggleNotifications),
             ("Wide Chat".into(), bool_lbl(gs.wide_conversation), ClickAction::ToggleWideConv),
             ("Keep Awake".into(), bool_lbl(gs.keep_awake), ClickAction::ToggleKeepAwake),
+            ("Theme".into(), app.active_theme_entry().name.clone(), ClickAction::CycleTheme),
         ]
     } else {
         let ps = &app.active_project().settings;
@@ -509,8 +533,8 @@ fn render_sidebar_settings(frame: &mut Frame, app: &mut App, area: Rect) {
         let r = Rect::new(area.x, y, area.width, 1);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(format!("{:<12}", label), Style::default().fg(T.text_secondary)),
-                Span::styled(val, Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{:<12}", label), Style::default().fg(t.text_secondary)),
+                Span::styled(val, Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD)),
             ])),
             r,
         );
@@ -524,6 +548,7 @@ fn bool_lbl(v: bool) -> String {
 }
 
 fn render_center_canvas(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -558,6 +583,7 @@ fn render_single_chat_pane(
     area: Rect,
     is_primary: bool,
 ) {
+    let t = app.theme;
     let focused = is_primary && app.focus == FocusPane::Chat;
     let conv_title = app
         .conversations
@@ -567,12 +593,12 @@ fn render_single_chat_pane(
     let block = Block::default()
         .title(Span::styled(
             format!(" Chat: {} ", conv_title),
-            T.title_style(focused),
+            t.title_style(focused),
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(T.border_style(focused))
-        .style(Style::default().bg(T.bg_deep));
+        .border_style(t.border_style(focused))
+        .style(Style::default().bg(t.bg_deep));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height < 3 {
@@ -603,11 +629,11 @@ fn render_single_chat_pane(
             Paragraph::new(Line::from(vec![
                 Span::styled(
                     if app.show_overview { "▾ Overview " } else { "▸ Overview " },
-                    Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     format!("({}/{} steps done)", done_cnt, steps.len()),
-                    Style::default().fg(T.text_muted),
+                    Style::default().fg(t.text_muted),
                 ),
             ])),
             hdr_r,
@@ -619,13 +645,13 @@ fn render_single_chat_pane(
             let mut spans = Vec::new();
             for s in &steps {
                 let (sym, col) = match s.status {
-                    StepStatus::Done => ("✓ ", T.success),
-                    StepStatus::InProgress => ("◉ ", T.atom_cyan),
-                    StepStatus::Pending => ("○ ", T.text_muted),
-                    StepStatus::Failed => ("✗ ", T.error),
+                    StepStatus::Done => ("✓ ", t.success),
+                    StepStatus::InProgress => ("◉ ", t.atom_cyan),
+                    StepStatus::Pending => ("○ ", t.text_muted),
+                    StepStatus::Failed => ("✗ ", t.error),
                 };
                 spans.push(Span::styled(sym, Style::default().fg(col)));
-                spans.push(Span::styled(format!("{}  ", s.title), Style::default().fg(T.text_secondary)));
+                spans.push(Span::styled(format!("{}  ", s.title), Style::default().fg(t.text_secondary)));
             }
             frame.render_widget(
                 Paragraph::new(Line::from(spans)).wrap(Wrap { trim: true }),
@@ -648,7 +674,7 @@ fn render_single_chat_pane(
                 all_lines.push((
                     Line::from(Span::styled(
                         format!("ℹ [system] {}", msg.text),
-                        Style::default().fg(T.text_muted),
+                        Style::default().fg(t.text_muted),
                     )),
                     None,
                 ));
@@ -656,8 +682,8 @@ fn render_single_chat_pane(
             MessageKind::User => {
                 all_lines.push((
                     Line::from(vec![
-                        Span::styled("▶ You ", Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD)),
-                        Span::styled(format!("({})", msg.timestamp), Style::default().fg(T.text_muted)),
+                        Span::styled("▶ You ", Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD)),
+                        Span::styled(format!("({})", msg.timestamp), Style::default().fg(t.text_muted)),
                     ]),
                     None,
                 ));
@@ -665,7 +691,7 @@ fn render_single_chat_pane(
                     all_lines.push((
                         Line::from(Span::styled(
                             format!("  📎 {}", msg.attachments.join("  ")),
-                            Style::default().fg(T.hydrogen_mint),
+                            Style::default().fg(t.hydrogen_mint),
                         )),
                         None,
                     ));
@@ -674,7 +700,7 @@ fn render_single_chat_pane(
                     all_lines.push((
                         Line::from(Span::styled(
                             format!("  {}", line),
-                            Style::default().fg(T.text_primary),
+                            Style::default().fg(t.text_primary),
                         )),
                         None,
                     ));
@@ -683,18 +709,18 @@ fn render_single_chat_pane(
             MessageKind::Assistant => {
                 all_lines.push((
                     Line::from(vec![
-                        Span::styled("⚛ Atom Agent ", Style::default().fg(T.purple).add_modifier(Modifier::BOLD)),
-                        Span::styled(format!("({})", msg.timestamp), Style::default().fg(T.text_muted)),
+                        Span::styled("⚛ Atom Agent ", Style::default().fg(t.purple).add_modifier(Modifier::BOLD)),
+                        Span::styled(format!("({})", msg.timestamp), Style::default().fg(t.text_muted)),
                     ]),
                     None,
                 ));
                 for line in msg.text.lines() {
                     let style = if line.starts_with('#') || line.starts_with('[') {
-                        Style::default().fg(T.atom_glow).add_modifier(Modifier::BOLD)
+                        Style::default().fg(t.atom_glow).add_modifier(Modifier::BOLD)
                     } else if line.starts_with('•') || line.starts_with('-') {
-                        Style::default().fg(T.text_secondary)
+                        Style::default().fg(t.text_secondary)
                     } else {
-                        Style::default().fg(T.text_primary)
+                        Style::default().fg(t.text_primary)
                     };
                     all_lines.push((Line::from(Span::styled(format!("  {}", line), style)), None));
                 }
@@ -716,10 +742,10 @@ fn render_single_chat_pane(
                     Line::from(vec![
                         Span::styled(
                             format!("  {} ⚙ {} ", arrow, tool_name),
-                            Style::default().fg(T.orchestrator_gold).add_modifier(Modifier::BOLD),
+                            Style::default().fg(t.orchestrator_gold).add_modifier(Modifier::BOLD),
                         ),
-                        Span::styled(format!("{} ", target), Style::default().fg(T.text_secondary)),
-                        Span::styled(format!("[{}]", status), Style::default().fg(T.success)),
+                        Span::styled(format!("{} ", target), Style::default().fg(t.text_secondary)),
+                        Span::styled(format!("[{}]", status), Style::default().fg(t.success)),
                     ]),
                     act,
                 ));
@@ -728,7 +754,7 @@ fn render_single_chat_pane(
                         all_lines.push((
                             Line::from(Span::styled(
                                 format!("      │ {}", l),
-                                Style::default().fg(T.text_muted),
+                                Style::default().fg(t.text_muted),
                             )),
                             None,
                         ));
@@ -742,13 +768,13 @@ fn render_single_chat_pane(
             } => {
                 all_lines.push((
                     Line::from(vec![
-                        Span::styled("  ⚠ APPROVAL REQUIRED: ", Style::default().fg(T.warning).add_modifier(Modifier::BOLD)),
-                        Span::styled(command.clone(), Style::default().fg(T.text_primary).add_modifier(Modifier::BOLD)),
+                        Span::styled("  ⚠ APPROVAL REQUIRED: ", Style::default().fg(t.warning).add_modifier(Modifier::BOLD)),
+                        Span::styled(command.clone(), Style::default().fg(t.text_primary).add_modifier(Modifier::BOLD)),
                     ]),
                     None,
                 ));
                 all_lines.push((
-                    Line::from(Span::styled(format!("    {}", reason), Style::default().fg(T.text_muted))),
+                    Line::from(Span::styled(format!("    {}", reason), Style::default().fg(t.text_muted))),
                     None,
                 ));
                 match state {
@@ -758,12 +784,12 @@ fn render_single_chat_pane(
                             Line::from(vec![
                                 Span::styled(
                                     "    [ ✓ Approve ]",
-                                    Style::default().fg(T.success).bg(T.bg_elevated).add_modifier(Modifier::BOLD),
+                                    Style::default().fg(t.success).bg(t.bg_elevated).add_modifier(Modifier::BOLD),
                                 ),
                                 Span::raw("  "),
                                 Span::styled(
                                     " [ ✗ Deny ] ",
-                                    Style::default().fg(T.error).bg(T.bg_elevated).add_modifier(Modifier::BOLD),
+                                    Style::default().fg(t.error).bg(t.bg_elevated).add_modifier(Modifier::BOLD),
                                 ),
                             ]),
                             if is_primary {
@@ -775,13 +801,13 @@ fn render_single_chat_pane(
                     }
                     ApprovalState::Approved => {
                         all_lines.push((
-                            Line::from(Span::styled("    ✓ Approved & Executed", Style::default().fg(T.success))),
+                            Line::from(Span::styled("    ✓ Approved & Executed", Style::default().fg(t.success))),
                             None,
                         ));
                     }
                     ApprovalState::Denied => {
                         all_lines.push((
-                            Line::from(Span::styled("    ✗ Denied by user", Style::default().fg(T.error))),
+                            Line::from(Span::styled("    ✗ Denied by user", Style::default().fg(t.error))),
                             None,
                         ));
                     }
@@ -815,16 +841,17 @@ fn render_single_chat_pane(
 }
 
 fn render_prompt_bar_with_atom(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let focused = app.focus == FocusPane::Composer;
     let block = Block::default()
         .title(Span::styled(
             " Prompt Composer · / Commands · @ Mentions ",
-            T.title_style(focused),
+            t.title_style(focused),
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(T.border_style(focused))
-        .style(Style::default().bg(T.bg_card));
+        .border_style(t.border_style(focused))
+        .style(Style::default().bg(t.bg_card));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height < 5 || inner.width < 26 {
@@ -859,7 +886,7 @@ fn render_prompt_bar_with_atom(frame: &mut Frame, app: &mut App, area: Rect) {
     // Draw Atom Mascot & status label
     let state = app.current_atom_visual_state();
     let tint = app.current_atom_tint();
-    let sprite = sprite_lines(app.skin, state, app.tick, tint, Some(T.bg_card));
+    let sprite = sprite_lines(app.skin, state, app.tick, tint, Some(t.bg_card));
     let sprite_rect = Rect::new(
         atom_area.x + 1,
         atom_area.y,
@@ -927,14 +954,14 @@ fn render_prompt_bar_with_atom(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let mut top_spans = Vec::new();
     if app.atom_speech_ticks > 0 && !app.atom_speech.is_empty() {
-        top_spans.push(Span::styled("💬 ", Style::default().fg(T.atom_cyan)));
-        top_spans.push(Span::styled(&app.atom_speech, Style::default().fg(T.atom_glow)));
+        top_spans.push(Span::styled("💬 ", Style::default().fg(t.atom_cyan)));
+        top_spans.push(Span::styled(&app.atom_speech, Style::default().fg(t.atom_glow)));
         top_spans.push(Span::raw("  "));
     }
     for att in &app.pending_attachments {
         top_spans.push(Span::styled(
             format!(" [{}] ", att),
-            Style::default().fg(T.hydrogen_mint).bg(T.bg_elevated),
+            Style::default().fg(t.hydrogen_mint).bg(t.bg_elevated),
         ));
         top_spans.push(Span::raw(" "));
     }
@@ -943,8 +970,8 @@ fn render_prompt_bar_with_atom(frame: &mut Frame, app: &mut App, area: Rect) {
     // Input box
     let input_box = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(if focused { T.atom_cyan } else { T.border_subtle }))
-        .style(Style::default().bg(T.bg_input));
+        .border_style(Style::default().fg(if focused { t.atom_cyan } else { t.border_subtle }))
+        .style(Style::default().bg(t.bg_input));
     let input_inner = input_box.inner(c_chunks[1]);
     frame.render_widget(input_box, c_chunks[1]);
     hit(app, c_chunks[1], ClickAction::FocusPane(FocusPane::Composer));
@@ -953,14 +980,14 @@ fn render_prompt_bar_with_atom(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "Ask Antigravity anything… (`/plan`, `/swarm`, `@file`, Click Atom to dance!)",
-                Style::default().fg(T.text_muted),
+                Style::default().fg(t.text_muted),
             ))),
             input_inner,
         );
     } else {
         frame.render_widget(
             Paragraph::new(app.input.as_str())
-                .style(Style::default().fg(T.text_primary))
+                .style(Style::default().fg(t.text_primary))
                 .wrap(Wrap { trim: false }),
             input_inner,
         );
@@ -994,10 +1021,10 @@ fn render_prompt_bar_with_atom(frame: &mut Frame, app: &mut App, area: Rect) {
         bx += w + 1;
     };
 
-    add_btn(" / Cmds ", T.atom_cyan, T.bg_elevated, ClickAction::ToggleComposerSlash);
-    add_btn(" @ Mention ", T.hydrogen_mint, T.bg_elevated, ClickAction::ToggleComposerMention);
-    add_btn(" + Attach ", T.text_secondary, T.bg_elevated, ClickAction::AttachDemoFile);
-    add_btn(" ⚛ Lab ", T.purple, T.bg_elevated, ClickAction::OpenAtomLab);
+    add_btn(" / Cmds ", t.atom_cyan, t.bg_elevated, ClickAction::ToggleComposerSlash);
+    add_btn(" @ Mention ", t.hydrogen_mint, t.bg_elevated, ClickAction::ToggleComposerMention);
+    add_btn(" + Attach ", t.text_secondary, t.bg_elevated, ClickAction::AttachDemoFile);
+    add_btn(" ⚛ Lab ", t.purple, t.bg_elevated, ClickAction::OpenAtomLab);
 
     let send_lbl = if app.sim_turn.is_some() {
         " ■ Stop (Esc) "
@@ -1011,8 +1038,8 @@ fn render_prompt_bar_with_atom(frame: &mut Frame, app: &mut App, area: Rect) {
             Paragraph::new(Line::from(Span::styled(
                 send_lbl,
                 Style::default()
-                    .fg(if app.sim_turn.is_some() { T.error } else { T.atom_cyan })
-                    .bg(T.bg_elevated)
+                    .fg(if app.sim_turn.is_some() { t.error } else { t.atom_cyan })
+                    .bg(t.bg_elevated)
                     .add_modifier(Modifier::BOLD),
             ))),
             sr,
@@ -1022,6 +1049,7 @@ fn render_prompt_bar_with_atom(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_composer_popup(frame: &mut Frame, app: &mut App, chat_area: Rect) {
+    let t = app.theme;
     let items: Vec<(String, String)> = match app.popup {
         ComposerPopup::Slash => app
             .filtered_slash_commands()
@@ -1054,25 +1082,25 @@ fn render_composer_popup(frame: &mut Frame, app: &mut App, chat_area: Rect) {
         ComposerPopup::None => "",
     };
     let block = Block::default()
-        .title(Span::styled(title, Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD)))
+        .title(Span::styled(title, Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD)))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(T.atom_cyan))
-        .style(Style::default().bg(T.bg_card));
+        .border_style(Style::default().fg(t.atom_cyan))
+        .style(Style::default().bg(t.bg_card));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
     for (i, (lhs, rhs)) in items.iter().take(inner.height as usize).enumerate() {
         let r = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
         let sel = i == app.popup_idx;
-        let bg = if sel { T.bg_selected } else { T.bg_card };
+        let bg = if sel { t.bg_selected } else { t.bg_card };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(
                     format!("{:<20} ", lhs),
-                    Style::default().fg(T.atom_cyan).bg(bg).add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.atom_cyan).bg(bg).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(rhs.clone(), Style::default().fg(T.text_secondary).bg(bg)),
+                Span::styled(rhs.clone(), Style::default().fg(t.text_secondary).bg(bg)),
             ])),
             r,
         );
@@ -1081,13 +1109,14 @@ fn render_composer_popup(frame: &mut Frame, app: &mut App, chat_area: Rect) {
 }
 
 fn render_aux_pane(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let focused = app.focus == FocusPane::AuxPane;
     let block = Block::default()
-        .title(Span::styled(" Auxiliary Pane ", T.title_style(focused)))
+        .title(Span::styled(" Auxiliary Pane ", t.title_style(focused)))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(T.border_style(focused))
-        .style(Style::default().bg(T.bg_panel));
+        .border_style(t.border_style(focused))
+        .style(Style::default().bg(t.bg_panel));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height < 4 || inner.width < 12 {
@@ -1114,10 +1143,10 @@ fn render_aux_pane(frame: &mut Frame, app: &mut App, area: Rect) {
                 format!("{} ", lbl),
                 if active {
                     Style::default()
-                        .fg(T.atom_cyan)
+                        .fg(t.atom_cyan)
                         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
                 } else {
-                    Style::default().fg(T.text_muted)
+                    Style::default().fg(t.text_muted)
                 },
             ))),
             r,
@@ -1138,6 +1167,7 @@ fn render_aux_pane(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_aux_subagents(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let mut y = area.y;
     for i in 0..app.subagents.len() {
         if y + 3 > area.y + area.height {
@@ -1145,16 +1175,16 @@ fn render_aux_subagents(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         let s = &app.subagents[i];
         let vcol = match s.variant {
-            crate::atom::TintMode::Hydrogen => T.hydrogen_mint,
-            crate::atom::TintMode::Neon => T.neon_pink,
-            crate::atom::TintMode::Carbon => T.carbon_silver,
-            _ => T.atom_cyan,
+            crate::atom::TintMode::Hydrogen => t.hydrogen_mint,
+            crate::atom::TintMode::Neon => t.neon_pink,
+            crate::atom::TintMode::Carbon => t.carbon_silver,
+            _ => t.atom_cyan,
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled("● ", Style::default().fg(vcol)),
-                Span::styled(s.role.clone(), Style::default().fg(T.text_primary).add_modifier(Modifier::BOLD)),
-                Span::styled(format!(" [{}]", s.status), Style::default().fg(T.text_muted)),
+                Span::styled(s.role.clone(), Style::default().fg(t.text_primary).add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" [{}]", s.status), Style::default().fg(t.text_muted)),
             ])),
             Rect::new(area.x, y, area.width, 1),
         );
@@ -1168,13 +1198,13 @@ fn render_aux_subagents(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 format!("  {}", s.summary),
-                Style::default().fg(T.text_muted),
+                Style::default().fg(t.text_muted),
             ))),
             Rect::new(area.x, y + 2, area.width.saturating_sub(8), 1),
         );
         let kill_r = Rect::new(area.x + area.width.saturating_sub(7), y + 2, 7, 1);
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled("[Kill]", Style::default().fg(T.error)))),
+            Paragraph::new(Line::from(Span::styled("[Kill]", Style::default().fg(t.error)))),
             kill_r,
         );
         hit(app, kill_r, ClickAction::KillSubagent(i));
@@ -1183,6 +1213,7 @@ fn render_aux_subagents(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_aux_tasks(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let mut y = area.y;
     for i in 0..app.tasks.len() {
         if y + 3 > area.y + area.height {
@@ -1192,22 +1223,22 @@ fn render_aux_tasks(frame: &mut Frame, app: &mut App, area: Rect) {
         let t_name = app.tasks[i].name.clone();
         let t_logs: Vec<String> = app.tasks[i].logs.iter().take(2).cloned().collect();
         let scol = if t_status == "running" {
-            T.hydrogen_mint
+            t.hydrogen_mint
         } else if t_status == "error" {
-            T.error
+            t.error
         } else {
-            T.success
+            t.success
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(format!("[{}] ", t_status), Style::default().fg(scol).add_modifier(Modifier::BOLD)),
-                Span::styled(t_name, Style::default().fg(T.text_primary)),
+                Span::styled(t_name, Style::default().fg(t.text_primary)),
             ])),
             Rect::new(area.x, y, area.width.saturating_sub(7), 1),
         );
         let stop_r = Rect::new(area.x + area.width.saturating_sub(7), y, 7, 1);
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled("[Stop]", Style::default().fg(T.warning)))),
+            Paragraph::new(Line::from(Span::styled("[Stop]", Style::default().fg(t.warning)))),
             stop_r,
         );
         hit(app, stop_r, ClickAction::KillTask(i));
@@ -1215,7 +1246,7 @@ fn render_aux_tasks(frame: &mut Frame, app: &mut App, area: Rect) {
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     format!("  {}", log),
-                    Style::default().fg(T.text_muted),
+                    Style::default().fg(t.text_muted),
                 ))),
                 Rect::new(area.x, y + 1 + li as u16, area.width, 1),
             );
@@ -1225,6 +1256,7 @@ fn render_aux_tasks(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_aux_artifacts(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let list_h = (app.artifacts.len() as u16).min(5).max(2);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -1239,15 +1271,15 @@ fn render_aux_artifacts(frame: &mut Frame, app: &mut App, area: Rect) {
             Paragraph::new(Line::from(vec![
                 Span::styled(
                     if sel { "▸ " } else { "  " },
-                    Style::default().fg(T.atom_cyan),
+                    Style::default().fg(t.atom_cyan),
                 ),
                 Span::styled(
                     format!("[{}] ", a.kind),
-                    Style::default().fg(T.purple).add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.purple).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     a.title.clone(),
-                    Style::default().fg(if sel { T.text_primary } else { T.text_secondary }),
+                    Style::default().fg(if sel { t.text_primary } else { t.text_secondary }),
                 ),
             ])),
             r,
@@ -1257,14 +1289,14 @@ fn render_aux_artifacts(frame: &mut Frame, app: &mut App, area: Rect) {
 
     if let Some(art) = app.artifacts.get(app.selected_artifact) {
         let box_b = Block::default()
-            .title(Span::styled(format!(" {} ", art.path), Style::default().fg(T.atom_cyan)))
+            .title(Span::styled(format!(" {} ", art.path), Style::default().fg(t.atom_cyan)))
             .borders(Borders::TOP)
-            .border_style(Style::default().fg(T.border_subtle));
+            .border_style(Style::default().fg(t.border_subtle));
         let inner = box_b.inner(chunks[1]);
         frame.render_widget(box_b, chunks[1]);
         frame.render_widget(
             Paragraph::new(art.content.as_str())
-                .style(Style::default().fg(T.text_secondary))
+                .style(Style::default().fg(t.text_secondary))
                 .wrap(Wrap { trim: false }),
             inner,
         );
@@ -1272,6 +1304,7 @@ fn render_aux_artifacts(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_aux_review(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let list_h = (app.changed_files.len() as u16).min(6).max(2);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -1284,11 +1317,11 @@ fn render_aux_review(frame: &mut Frame, app: &mut App, area: Rect) {
 
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("Branch: ", Style::default().fg(T.text_muted)),
-            Span::styled(&app.git_branch, Style::default().fg(T.hydrogen_mint).add_modifier(Modifier::BOLD)),
+            Span::styled("Branch: ", Style::default().fg(t.text_muted)),
+            Span::styled(&app.git_branch, Style::default().fg(t.hydrogen_mint).add_modifier(Modifier::BOLD)),
             Span::styled(
                 if app.is_git_repo { " (git)" } else { " (preview)" },
-                Style::default().fg(T.text_muted),
+                Style::default().fg(t.text_muted),
             ),
         ])),
         chunks[0],
@@ -1300,11 +1333,11 @@ fn render_aux_review(frame: &mut Frame, app: &mut App, area: Rect) {
         let r = Rect::new(chunks[1].x, chunks[1].y + i as u16, chunks[1].width, 1);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(if sel { "▸ " } else { "  " }, Style::default().fg(T.atom_cyan)),
-                Span::styled(format!("{} ", f.status), Style::default().fg(T.warning)),
-                Span::styled(f.path.clone(), Style::default().fg(T.text_primary)),
-                Span::styled(format!(" +{}", f.added), Style::default().fg(T.success)),
-                Span::styled(format!(" -{}", f.removed), Style::default().fg(T.error)),
+                Span::styled(if sel { "▸ " } else { "  " }, Style::default().fg(t.atom_cyan)),
+                Span::styled(format!("{} ", f.status), Style::default().fg(t.warning)),
+                Span::styled(f.path.clone(), Style::default().fg(t.text_primary)),
+                Span::styled(format!(" +{}", f.added), Style::default().fg(t.success)),
+                Span::styled(format!(" -{}", f.removed), Style::default().fg(t.error)),
             ])),
             r,
         );
@@ -1314,7 +1347,7 @@ fn render_aux_review(frame: &mut Frame, app: &mut App, area: Rect) {
     if let Some(f) = app.changed_files.get(app.selected_file) {
         let b = Block::default()
             .borders(Borders::TOP)
-            .border_style(Style::default().fg(T.border_subtle));
+            .border_style(Style::default().fg(t.border_subtle));
         let inner = b.inner(chunks[2]);
         frame.render_widget(b, chunks[2]);
         let lines: Vec<Line> = f
@@ -1323,13 +1356,13 @@ fn render_aux_review(frame: &mut Frame, app: &mut App, area: Rect) {
             .take(inner.height as usize)
             .map(|l| {
                 let col = if l.starts_with('+') && !l.starts_with("+++") {
-                    T.success
+                    t.success
                 } else if l.starts_with('-') && !l.starts_with("---") {
-                    T.error
+                    t.error
                 } else if l.starts_with("@@") {
-                    T.atom_cyan
+                    t.atom_cyan
                 } else {
-                    T.text_muted
+                    t.text_muted
                 };
                 Line::from(Span::styled(l.to_string(), Style::default().fg(col)))
             })
@@ -1339,6 +1372,7 @@ fn render_aux_review(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_aux_terminals(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1351,8 +1385,8 @@ fn render_aux_terminals(frame: &mut Frame, app: &mut App, area: Rect) {
     if let Some(term) = app.terminals.get(app.active_terminal) {
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled("● ", Style::default().fg(if term.running { T.warning } else { T.success })),
-                Span::styled(&term.title, Style::default().fg(T.text_primary).add_modifier(Modifier::BOLD)),
+                Span::styled("● ", Style::default().fg(if term.running { t.warning } else { t.success })),
+                Span::styled(&term.title, Style::default().fg(t.text_primary).add_modifier(Modifier::BOLD)),
             ])),
             chunks[0],
         );
@@ -1362,7 +1396,7 @@ fn render_aux_terminals(frame: &mut Frame, app: &mut App, area: Rect) {
         let lines: Vec<Line> = term.lines[skip..]
             .iter()
             .map(|l| {
-                let col = if l.starts_with('$') { T.atom_cyan } else { T.text_secondary };
+                let col = if l.starts_with('$') { t.atom_cyan } else { t.text_secondary };
                 Line::from(Span::styled(l.clone(), Style::default().fg(col)))
             })
             .collect();
@@ -1371,20 +1405,21 @@ fn render_aux_terminals(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let focused = app.focus == FocusPane::AuxPane && app.aux_tab == AuxTab::Terminals;
     let ib = Block::default()
-        .title(Span::styled(" $ Run Shell Command (Enter) ", Style::default().fg(T.hydrogen_mint)))
+        .title(Span::styled(" $ Run Shell Command (Enter) ", Style::default().fg(t.hydrogen_mint)))
         .borders(Borders::ALL)
-        .border_style(T.border_style(focused))
-        .style(Style::default().bg(T.bg_input));
+        .border_style(t.border_style(focused))
+        .style(Style::default().bg(t.bg_input));
     let inner = ib.inner(chunks[2]);
     frame.render_widget(ib, chunks[2]);
     frame.render_widget(
-        Paragraph::new(format!("$ {}", app.terminal_input)).style(Style::default().fg(T.text_primary)),
+        Paragraph::new(format!("$ {}", app.terminal_input)).style(Style::default().fg(t.text_primary)),
         inner,
     );
     hit(app, chunks[2], ClickAction::FocusTerminalInput);
 }
 
 fn render_aux_swarm(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
@@ -1392,9 +1427,9 @@ fn render_aux_swarm(frame: &mut Frame, app: &mut App, area: Rect) {
 
     // Swarm Message Board
     let b1 = Block::default()
-        .title(Span::styled(" Swarm Board ", Style::default().fg(T.orchestrator_gold).add_modifier(Modifier::BOLD)))
+        .title(Span::styled(" Swarm Board ", Style::default().fg(t.orchestrator_gold).add_modifier(Modifier::BOLD)))
         .borders(Borders::BOTTOM)
-        .border_style(Style::default().fg(T.border_subtle));
+        .border_style(Style::default().fg(t.border_subtle));
     let i1 = b1.inner(chunks[0]);
     frame.render_widget(b1, chunks[0]);
     let lines: Vec<Line> = app
@@ -1405,8 +1440,8 @@ fn render_aux_swarm(frame: &mut Frame, app: &mut App, area: Rect) {
         .rev()
         .map(|m| {
             Line::from(vec![
-                Span::styled(format!("{}→{}: ", m.sender, m.target), Style::default().fg(T.atom_cyan)),
-                Span::styled(m.body.clone(), Style::default().fg(T.text_secondary)),
+                Span::styled(format!("{}→{}: ", m.sender, m.target), Style::default().fg(t.atom_cyan)),
+                Span::styled(m.body.clone(), Style::default().fg(t.text_secondary)),
             ])
         })
         .collect();
@@ -1417,7 +1452,7 @@ fn render_aux_swarm(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             "Sidecar Kanban (click card to move)",
-            Style::default().fg(T.purple).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.purple).add_modifier(Modifier::BOLD),
         ))),
         Rect::new(chunks[1].x, y, chunks[1].width, 1),
     );
@@ -1428,15 +1463,15 @@ fn render_aux_swarm(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         let c = &app.kanban[i];
         let col = match c.column {
-            "Done" => T.success,
-            "In Progress" => T.atom_cyan,
-            _ => T.text_muted,
+            "Done" => t.success,
+            "In Progress" => t.atom_cyan,
+            _ => t.text_muted,
         };
         let r = Rect::new(chunks[1].x, y, chunks[1].width, 1);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(format!("[{}] ", c.column), Style::default().fg(col).add_modifier(Modifier::BOLD)),
-                Span::styled(format!("{} ({})", c.title, c.owner), Style::default().fg(T.text_primary)),
+                Span::styled(format!("{} ({})", c.title, c.owner), Style::default().fg(t.text_primary)),
             ])),
             r,
         );
@@ -1446,6 +1481,7 @@ fn render_aux_swarm(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_bottom_bar(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let state = app.current_atom_visual_state();
     let mut spans = vec![Span::raw(" ")];
     spans.extend(inline_atom_spans(state, app.tick));
@@ -1453,32 +1489,34 @@ fn render_bottom_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         format!(" {} ", state.label(app.skin)),
         Style::default().fg(state.label_color()),
     ));
-    spans.push(Span::styled("│ ", Style::default().fg(T.border_subtle)));
+    spans.push(Span::styled("│ ", Style::default().fg(t.border_subtle)));
 
     if app.status_toast_ticks > 0 && !app.status_toast.is_empty() {
         spans.push(Span::styled(
             &app.status_toast,
-            Style::default().fg(T.orchestrator_gold).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.orchestrator_gold).add_modifier(Modifier::BOLD),
         ));
     } else {
         spans.push(Span::styled(
             "Tab:Focus · ^K:Cmd · ^L:Lab · ^B/F2:Side · ^E/F3:Aux · F1:Help · ^Q:Quit",
-            Style::default().fg(T.text_muted),
+            Style::default().fg(t.text_muted),
         ));
     }
 
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(T.bg_panel)),
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(t.bg_panel)),
         area,
     );
 }
 
 fn render_modal(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     match app.modal {
         ModalKind::None => {}
         ModalKind::AtomLab => render_atom_lab_modal(frame, app, area),
         ModalKind::CommandPalette => render_palette_modal(frame, app, area),
         ModalKind::ModelPicker => render_model_picker_modal(frame, app, area),
+        ModalKind::ThemePicker => render_theme_picker_modal(frame, app, area),
         ModalKind::Help => render_help_modal(frame, app, area),
         ModalKind::AtomContextMenu { x, y } => render_atom_context_menu(frame, app, area, x, y),
         ModalKind::NewProject | ModalKind::NewAutomation => render_input_modal(frame, app, area),
@@ -1497,17 +1535,18 @@ fn centered_rect(area: Rect, pct_x: u16, pct_y: u16) -> Rect {
 }
 
 fn render_atom_lab_modal(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let rect = centered_rect(area, 78, 76);
     frame.render_widget(Clear, rect);
     let block = Block::default()
         .title(Span::styled(
             " ⚗ Atom Lab — Skin & Variant Studio (Click card or Enter to Equip · Esc Close) ",
-            Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(T.atom_cyan))
-        .style(Style::default().bg(T.bg_card));
+        .border_style(Style::default().fg(t.atom_cyan))
+        .style(Style::default().bg(t.bg_card));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
@@ -1523,14 +1562,14 @@ fn render_atom_lab_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     // Search bar + Close button
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(" Search skins: ", Style::default().fg(T.text_muted)),
+            Span::styled(" Search skins: ", Style::default().fg(t.text_muted)),
             Span::styled(
                 if app.atom_lab_filter.is_empty() {
                     "(type to filter…)"
                 } else {
                     app.atom_lab_filter.as_str()
                 },
-                Style::default().fg(T.text_primary),
+                Style::default().fg(t.text_primary),
             ),
         ])),
         chunks[0],
@@ -1539,7 +1578,7 @@ fn render_atom_lab_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             "[ Close ]",
-            Style::default().fg(T.error).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.error).add_modifier(Modifier::BOLD),
         ))),
         close_r,
     );
@@ -1568,34 +1607,34 @@ fn render_atom_lab_modal(frame: &mut Frame, app: &mut App, area: Rect) {
                     format!(" {} ", sk.name())
                 },
                 Style::default()
-                    .fg(if equipped { T.atom_cyan } else { T.text_primary })
+                    .fg(if equipped { t.atom_cyan } else { t.text_primary })
                     .add_modifier(Modifier::BOLD),
             ))
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(if equipped {
-                T.atom_cyan
+                t.atom_cyan
             } else if selected {
-                T.purple
+                t.purple
             } else {
-                T.border_subtle
+                t.border_subtle
             }))
-            .style(Style::default().bg(if equipped { T.bg_selected } else { T.bg_panel }));
+            .style(Style::default().bg(if equipped { t.bg_selected } else { t.bg_panel }));
         let ci = cb.inner(cr);
         frame.render_widget(cb, cr);
 
-        let sprite = sprite_lines(*sk, AtomState::Dance, app.tick, None, Some(if equipped { T.bg_selected } else { T.bg_panel }));
+        let sprite = sprite_lines(*sk, AtomState::Dance, app.tick, None, Some(if equipped { t.bg_selected } else { t.bg_panel }));
         let sp_h = sprite.len().min(ci.height.saturating_sub(3) as usize) as u16;
         frame.render_widget(Paragraph::new(sprite), Rect::new(ci.x + 1, ci.y, ci.width.saturating_sub(1), sp_h));
         if ci.height > sp_h + 1 {
             frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(sk.tagline(), Style::default().fg(T.text_muted)))),
+                Paragraph::new(Line::from(Span::styled(sk.tagline(), Style::default().fg(t.text_muted)))),
                 Rect::new(ci.x + 1, ci.y + sp_h, ci.width.saturating_sub(1), 1),
             );
             let pills: Vec<Span> = sk
                 .variants()
                 .iter()
-                .map(|v| Span::styled(format!("{} ", v), Style::default().fg(T.hydrogen_mint)))
+                .map(|v| Span::styled(format!("{} ", v), Style::default().fg(t.hydrogen_mint)))
                 .collect();
             frame.render_widget(
                 Paragraph::new(Line::from(pills)),
@@ -1609,24 +1648,25 @@ fn render_atom_lab_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             " Tip: Right-click Atom for quick menu · Alt+Click to flip sides · Shift+Click to cycle skin ",
-            Style::default().fg(T.text_muted),
+            Style::default().fg(t.text_muted),
         ))),
         chunks[2],
     );
 }
 
 fn render_palette_modal(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let rect = centered_rect(area, 62, 65);
     frame.render_widget(Clear, rect);
     let block = Block::default()
         .title(Span::styled(
             " Command Palette (Ctrl+K) ",
-            Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(T.atom_cyan))
-        .style(Style::default().bg(T.bg_card));
+        .border_style(Style::default().fg(t.atom_cyan))
+        .style(Style::default().bg(t.bg_card));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
@@ -1637,14 +1677,14 @@ fn render_palette_modal(frame: &mut Frame, app: &mut App, area: Rect) {
 
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(" > ", Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(" > ", Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD)),
             Span::styled(
                 if app.palette_query.is_empty() {
                     "Type to filter commands…"
                 } else {
                     app.palette_query.as_str()
                 },
-                Style::default().fg(T.text_primary),
+                Style::default().fg(t.text_primary),
             ),
         ])),
         chunks[0],
@@ -1653,19 +1693,19 @@ fn render_palette_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     let items = app.filtered_palette();
     for (i, (_, cmd)) in items.iter().take(chunks[1].height as usize).enumerate() {
         let sel = i == app.palette_selected;
-        let bg = if sel { T.bg_selected } else { T.bg_card };
+        let bg = if sel { t.bg_selected } else { t.bg_card };
         let r = Rect::new(chunks[1].x, chunks[1].y + i as u16, chunks[1].width, 1);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(
                     format!(" [{:<6}] ", cmd.category),
-                    Style::default().fg(T.purple).bg(bg),
+                    Style::default().fg(t.purple).bg(bg),
                 ),
                 Span::styled(
                     format!("{:<38} ", cmd.title),
-                    Style::default().fg(T.text_primary).bg(bg),
+                    Style::default().fg(t.text_primary).bg(bg),
                 ),
-                Span::styled(cmd.shortcut, Style::default().fg(T.atom_cyan).bg(bg)),
+                Span::styled(cmd.shortcut, Style::default().fg(t.atom_cyan).bg(bg)),
             ])),
             r,
         );
@@ -1674,17 +1714,18 @@ fn render_palette_modal(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_model_picker_modal(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let rect = centered_rect(area, 62, 52);
     frame.render_widget(Clear, rect);
     let block = Block::default()
         .title(Span::styled(
             " Model Selection & Quota (Click or Enter) ",
-            Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(T.atom_cyan))
-        .style(Style::default().bg(T.bg_card));
+        .border_style(Style::default().fg(t.atom_cyan))
+        .style(Style::default().bg(t.bg_card));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
@@ -1694,23 +1735,23 @@ fn render_model_picker_modal(frame: &mut Frame, app: &mut App, area: Rect) {
             break;
         }
         let active = i == app.active_model;
-        let bg = if active { T.bg_selected } else { T.bg_card };
+        let bg = if active { t.bg_selected } else { t.bg_card };
         let r = Rect::new(inner.x, y, inner.width, 2);
         frame.render_widget(Block::default().style(Style::default().bg(bg)), r);
         let m_quota = app.models[i].quota_pct;
         let m_name = app.models[i].display_name;
         let m_tier = app.models[i].tier;
         let qcol = if m_quota == 0 {
-            T.error
+            t.error
         } else if m_quota < 40 {
-            T.warning
+            t.warning
         } else {
-            T.hydrogen_mint
+            t.hydrogen_mint
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(if active { " ▸ " } else { "   " }, Style::default().fg(T.atom_cyan)),
-                Span::styled(m_name, Style::default().fg(T.text_primary).add_modifier(Modifier::BOLD)),
+                Span::styled(if active { " ▸ " } else { "   " }, Style::default().fg(t.atom_cyan)),
+                Span::styled(m_name, Style::default().fg(t.text_primary).add_modifier(Modifier::BOLD)),
                 Span::styled(format!("  [{}% quota]", m_quota), Style::default().fg(qcol)),
             ])),
             Rect::new(inner.x, y, inner.width, 1),
@@ -1718,7 +1759,7 @@ fn render_model_picker_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 format!("     {}", m_tier),
-                Style::default().fg(T.text_muted),
+                Style::default().fg(t.text_muted),
             ))),
             Rect::new(inner.x, y + 1, inner.width, 1),
         );
@@ -1727,6 +1768,7 @@ fn render_model_picker_modal(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_atom_context_menu(frame: &mut Frame, app: &mut App, area: Rect, x: u16, y: u16) {
+    let t = app.theme;
     let w = 26u16;
     let h = 7u16;
     let mx = x.min(area.width.saturating_sub(w + 1));
@@ -1734,11 +1776,11 @@ fn render_atom_context_menu(frame: &mut Frame, app: &mut App, area: Rect, x: u16
     let rect = Rect::new(mx, my, w, h);
     frame.render_widget(Clear, rect);
     let block = Block::default()
-        .title(Span::styled(" Atom Menu ", Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD)))
+        .title(Span::styled(" Atom Menu ", Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD)))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(T.atom_cyan))
-        .style(Style::default().bg(T.bg_elevated));
+        .border_style(Style::default().fg(t.atom_cyan))
+        .style(Style::default().bg(t.bg_elevated));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
@@ -1763,7 +1805,7 @@ fn render_atom_context_menu(frame: &mut Frame, app: &mut App, area: Rect, x: u16
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 format!(" {}", lbl),
-                Style::default().fg(T.text_primary),
+                Style::default().fg(t.text_primary),
             ))),
             r,
         );
@@ -1772,6 +1814,7 @@ fn render_atom_context_menu(frame: &mut Frame, app: &mut App, area: Rect, x: u16
 }
 
 fn render_input_modal(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let rect = centered_rect(area, 56, 36);
     frame.render_widget(Clear, rect);
     let is_proj = app.modal == ModalKind::NewProject;
@@ -1781,19 +1824,19 @@ fn render_input_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         " Create Scheduled Task / Automation "
     };
     let block = Block::default()
-        .title(Span::styled(title, Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD)))
+        .title(Span::styled(title, Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD)))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(T.atom_cyan))
-        .style(Style::default().bg(T.bg_card));
+        .border_style(Style::default().fg(t.atom_cyan))
+        .style(Style::default().bg(t.bg_card));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
     let f1 = Rect::new(inner.x + 1, inner.y + 1, inner.width.saturating_sub(2), 1);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(if is_proj { "Path: " } else { "Name/Prompt: " }, Style::default().fg(T.text_muted)),
-            Span::styled(&app.modal_field_a, Style::default().fg(T.text_primary)),
+            Span::styled(if is_proj { "Path: " } else { "Name/Prompt: " }, Style::default().fg(t.text_muted)),
+            Span::styled(&app.modal_field_a, Style::default().fg(t.text_primary)),
         ])),
         f1,
     );
@@ -1803,8 +1846,8 @@ fn render_input_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         let f2 = Rect::new(inner.x + 1, inner.y + 3, inner.width.saturating_sub(2), 1);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled("Cron/Timer: ", Style::default().fg(T.text_muted)),
-                Span::styled(&app.modal_field_b, Style::default().fg(T.hydrogen_mint)),
+                Span::styled("Cron/Timer: ", Style::default().fg(t.text_muted)),
+                Span::styled(&app.modal_field_b, Style::default().fg(t.hydrogen_mint)),
             ])),
             f2,
         );
@@ -1815,7 +1858,7 @@ fn render_input_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             "[ Save ]",
-            Style::default().fg(T.bg_deep).bg(T.atom_cyan).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.bg_deep).bg(t.atom_cyan).add_modifier(Modifier::BOLD),
         ))),
         ok_r,
     );
@@ -1823,29 +1866,30 @@ fn render_input_modal(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let cancel_r = Rect::new(inner.x + 15, inner.y + inner.height.saturating_sub(2), 10, 1);
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled("[ Cancel ]", Style::default().fg(T.error)))),
+        Paragraph::new(Line::from(Span::styled("[ Cancel ]", Style::default().fg(t.error)))),
         cancel_r,
     );
     hit(app, cancel_r, ClickAction::CloseModal);
 }
 
 fn render_help_modal(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
     let rect = centered_rect(area, 68, 70);
     frame.render_widget(Clear, rect);
     let block = Block::default()
         .title(Span::styled(
             " Graviton — Controls & Shortcuts ",
-            Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(T.atom_cyan))
-        .style(Style::default().bg(T.bg_card));
+        .border_style(Style::default().fg(t.atom_cyan))
+        .style(Style::default().bg(t.bg_card));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
     let lines = vec![
-        Line::from(Span::styled("Mouse Controls:", Style::default().fg(T.atom_cyan).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled("Mouse Controls:", Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD))),
         Line::from("  • Click any Sidebar tab, Conversation, Project, Skill, Setting, or Aux tab"),
         Line::from("  • Click Tool Call cards in Chat to expand/collapse output"),
         Line::from("  • Click [Approve] / [Deny] on Tool Approval gates"),
@@ -1853,23 +1897,145 @@ fn render_help_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         Line::from("  • Left-Click Atom -> Dance!  |  Right-Click Atom -> Atom Context Menu"),
         Line::from("  • Alt+Click Atom -> Flip Left/Right  |  Shift+Click Atom -> Cycle Skin"),
         Line::from(""),
-        Line::from(Span::styled("Keyboard Shortcuts:", Style::default().fg(T.hydrogen_mint).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled("Keyboard Shortcuts:", Style::default().fg(t.hydrogen_mint).add_modifier(Modifier::BOLD))),
         Line::from("  • Ctrl+K : Command Palette        • Ctrl+L : Open Atom Lab"),
         Line::from("  • Ctrl+N : New Conversation       • Ctrl+M : Model Selection & Quota"),
+        Line::from("  • Ctrl+T : Theme Picker & Install Custom .conf Themes"),
         Line::from("  • Ctrl+B or F2 : Toggle Left Sidebar"),
         Line::from("  • Ctrl+E, Ctrl+], Ctrl+\\, or F3 : Toggle Right Auxiliary Pane"),
         Line::from("  • Ctrl+O : Cycle Agent Mode       • Alt+1..6 : Switch Auxiliary Pane Tabs"),
         Line::from("  • Alt+A  : Flip Atom Left/Right   • Alt+S : Cycle Atom Skin"),
         Line::from("  • Tab    : Cycle Focus Panes      • F1 : Toggle Help   • Ctrl+Q : Quit"),
         Line::from(""),
-        Line::from(Span::styled("Try Slash Commands in Prompt Bar:", Style::default().fg(T.purple).add_modifier(Modifier::BOLD))),
-        Line::from("  `/swarm`, `/plan`, `/run ls -la`, `/sleep`, `/atom`, `/split`, `/live`"),
+        Line::from(Span::styled("Try Slash Commands in Prompt Bar:", Style::default().fg(t.purple).add_modifier(Modifier::BOLD))),
+        Line::from("  `/swarm`, `/plan`, `/theme`, `/run ls -la`, `/sleep`, `/atom`, `/split`, `/live`"),
     ];
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
     let close_r = Rect::new(inner.x + inner.width.saturating_sub(10), inner.y + inner.height - 1, 9, 1);
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled("[ Close ]", Style::default().fg(T.error).add_modifier(Modifier::BOLD)))),
+        Paragraph::new(Line::from(Span::styled("[ Close ]", Style::default().fg(t.error).add_modifier(Modifier::BOLD)))),
+        close_r,
+    );
+    hit(app, close_r, ClickAction::CloseModal);
+}
+
+fn render_theme_picker_modal(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let rect = centered_rect(area, 68, 66);
+    frame.render_widget(Clear, rect);
+    let block = Block::default()
+        .title(Span::styled(
+            " Theme Studio — Built-in & Custom (~/.config/graviton/themes/*.conf) ",
+            Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(t.atom_cyan))
+        .style(Style::default().bg(t.bg_card));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(6),    // Theme list
+            Constraint::Length(4), // Install / template controls
+            Constraint::Length(1), // Footer
+        ])
+        .split(inner);
+
+    for i in 0..app.themes.len() {
+        let y = chunks[0].y + (i as u16) * 2;
+        if y + 1 >= chunks[0].y + chunks[0].height {
+            break;
+        }
+        let active = i == app.active_theme_idx;
+        let bg = if active { t.bg_selected } else { t.bg_card };
+        let r = Rect::new(chunks[0].x, y, chunks[0].width, 2);
+        frame.render_widget(Block::default().style(Style::default().bg(bg)), r);
+        let name = app.themes[i].name.clone();
+        let id = app.themes[i].id.clone();
+        let src = app.themes[i].source.clone();
+        let preview_t = app.themes[i].theme;
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(if active { " ▸ " } else { "   " }, Style::default().fg(t.atom_cyan)),
+                Span::styled("■ ", Style::default().fg(preview_t.bg_elevated)),
+                Span::styled("■ ", Style::default().fg(preview_t.border_focus)),
+                Span::styled("■ ", Style::default().fg(preview_t.atom_cyan)),
+                Span::styled(name, Style::default().fg(t.text_primary).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("  ({})", id), Style::default().fg(t.text_muted)),
+            ])),
+            Rect::new(chunks[0].x, y, chunks[0].width, 1),
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("     {}", src),
+                Style::default().fg(t.text_muted),
+            ))),
+            Rect::new(chunks[0].x, y + 1, chunks[0].width, 1),
+        );
+        hit(app, r, ClickAction::SelectTheme(i));
+    }
+
+    // Install from path or create template box
+    let box_b = Block::default()
+        .title(Span::styled(
+            " Install .conf Path or New Template Name (Tab to type) ",
+            Style::default().fg(if app.theme_input_focused { t.border_focus } else { t.text_muted }),
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(if app.theme_input_focused { t.border_focus } else { t.border_subtle }))
+        .style(Style::default().bg(t.bg_input));
+    let bi = box_b.inner(chunks[1]);
+    frame.render_widget(box_b, chunks[1]);
+    let input_r = Rect::new(bi.x, bi.y, bi.width, 1);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            if app.theme_input.is_empty() {
+                "~/my-theme.conf  (or type a name & click [New Template])"
+            } else {
+                app.theme_input.as_str()
+            },
+            Style::default().fg(if app.theme_input.is_empty() { t.text_muted } else { t.text_primary }),
+        ))),
+        input_r,
+    );
+    hit(app, chunks[1], ClickAction::InstallThemeFromInput);
+
+    if bi.height >= 2 {
+        let inst_r = Rect::new(bi.x, bi.y + 1, 16, 1);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "[ Install .conf ]",
+                Style::default().fg(t.atom_cyan).bg(t.bg_elevated).add_modifier(Modifier::BOLD),
+            ))),
+            inst_r,
+        );
+        hit(app, inst_r, ClickAction::InstallThemeFromInput);
+
+        let tmpl_r = Rect::new(bi.x + 18, bi.y + 1, 17, 1);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "[ New Template ]",
+                Style::default().fg(t.hydrogen_mint).bg(t.bg_elevated).add_modifier(Modifier::BOLD),
+            ))),
+            tmpl_r,
+        );
+        hit(app, tmpl_r, ClickAction::CreateThemeTemplate);
+    }
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " Up/Down:Preview · Enter:Equip · Tab:Path Input · /theme install <path> ",
+            Style::default().fg(t.text_muted),
+        ))),
+        chunks[2],
+    );
+    let close_r = Rect::new(chunks[2].x + chunks[2].width.saturating_sub(9), chunks[2].y, 9, 1);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled("[ Close ]", Style::default().fg(t.error).add_modifier(Modifier::BOLD)))),
         close_r,
     );
     hit(app, close_r, ClickAction::CloseModal);

@@ -35,6 +35,14 @@ struct Args {
     #[arg(short, long)]
     skin: Option<String>,
 
+    /// Theme name (monochrome, atom-slate, or installed custom theme)
+    #[arg(short, long)]
+    theme: Option<String>,
+
+    /// Install a custom .conf theme file into ~/.config/graviton/themes/ and equip it
+    #[arg(long)]
+    install_theme: Option<PathBuf>,
+
     /// Start with live `agy -p` CLI backend enabled
     #[arg(long)]
     live: bool,
@@ -47,11 +55,27 @@ fn main() -> Result<()> {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let skin_override = args.skin.as_deref().and_then(AtomSkinId::from_str);
 
+    let mut theme_override = args.theme.clone();
+    if let Some(src_theme) = args.install_theme.as_deref()
+        && let Some(themes_dir) = theme::default_themes_dir()
+    {
+        match theme::install_theme_file(src_theme, &themes_dir) {
+            Ok(installed) => {
+                theme_override = Some(installed.id);
+            }
+            Err(e) => {
+                eprintln!("Theme install error: {}", e);
+            }
+        }
+    }
+
     let mut app = App::new(
         project_dir,
         skin_override,
+        theme_override,
         args.live,
         persistence::default_state_path(),
+        theme::default_themes_dir(),
     );
 
     enable_raw_mode()?;

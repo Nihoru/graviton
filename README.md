@@ -36,10 +36,12 @@ A Rust TUI workspace inspired by **Antigravity 2.0**, styled around the **Atom**
 - **Mouse & Keyboard Parity**
   - Every tab, sidebar item, tool card, approval button, Kanban card, modal, and Atom sprite is directly clickable.
   - Global `Ctrl` / `Alt` shortcuts include Russian keyboard layout fallbacks.
-- **Dual Backend & Session Memory**
+- **Themes & Session Memory**
+  - **Built-in Themes**: `monochrome` (default low-glare graphite/zinc theme) and `atom-slate`.
+  - **Custom Themes**: Install `.conf` themes via `Ctrl+T` (Theme Studio), `/theme install <path>`, `/theme new <name>`, `--install-theme <path>`, or drop files directly into `~/.config/graviton/themes/*.conf`.
   - **Simulator (`agy:Sim`, default)**: Instant local simulation paired with real workspace indexing, real `git diff`, real `~/.gemini` skill discovery, and real terminal command execution.
   - **Live Antigravity CLI (`--live` / `/live`)**: Streams responses line-by-line from `agy -p` with active `--mode` and `--sandbox` flags.
-  - **Persistent Layout**: Panel visibility, active tabs, split view, Atom skin, alignment, and active model are saved to `~/.config/graviton/state.conf` across sessions.
+  - **Persistent Layout**: Panel visibility, active tabs, split view, active theme, Atom skin, alignment, and active model are saved to `~/.config/graviton/state.conf` across sessions.
 
 ## Installation & Usage
 
@@ -61,10 +63,12 @@ CLI options:
 
 ```text
 graviton [OPTIONS]
-  -p, --project <PROJECT>  Initial workspace / project directory
-  -s, --skin <SKIN>        Initial Atom skin (v2, atom, chibi, base-qt, neon-cat) [default: v2]
-      --live               Start with live `agy -p` CLI backend enabled
-  -h, --help               Print help
+  -p, --project <PROJECT>      Initial workspace / project directory
+  -s, --skin <SKIN>            Initial Atom mascot skin (v2, atom, chibi, base-qt, neon-cat)
+  -t, --theme <THEME>          Theme name (monochrome, atom-slate, or custom theme)
+      --install-theme <PATH>   Install a custom .conf theme into ~/.config/graviton/themes/
+      --live                   Start with live `agy -p` CLI backend enabled
+  -h, --help                   Print help
 ```
 
 ## Controls
@@ -86,6 +90,7 @@ graviton [OPTIONS]
 | `Ctrl+L` | Open Atom Lab (Skin Studio) |
 | `Ctrl+N` | New Conversation |
 | `Ctrl+M` | Model Selection & Quota |
+| `Ctrl+T` | Theme Studio & Custom `.conf` Installer |
 | `Ctrl+O` | Cycle Agent Mode |
 | `Ctrl+B` / `F2` | Toggle Left Sidebar |
 | `Ctrl+E` / `Ctrl+]` / `Ctrl+\` / `F3` | Toggle Right Auxiliary Pane |
@@ -99,7 +104,7 @@ graviton [OPTIONS]
 
 ### Slash Commands
 
-`/plan`, `/swarm`, `/schedule`, `/automation`, `/run <cmd>`, `/atom`, `/skin <id>`, `/sleep`, `/boost`, `/grill-me`, `/compact`, `/teamwork`, `/learn`, `/split`, `/live`, `/clear`, `/help`
+`/plan`, `/swarm`, `/schedule`, `/automation`, `/run <cmd>`, `/atom`, `/skin <id>`, `/theme`, `/sleep`, `/boost`, `/grill-me`, `/compact`, `/teamwork`, `/learn`, `/split`, `/live`, `/clear`, `/help`
 
 ## Development
 

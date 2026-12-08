@@ -15,6 +15,7 @@ pub struct SavedUiState {
     pub atom_align: AtomAlign,
     pub live_agy_backend: bool,
     pub active_model: usize,
+    pub theme_id: String,
 }
 
 impl Default for SavedUiState {
@@ -30,6 +31,7 @@ impl Default for SavedUiState {
             atom_align: AtomAlign::Right,
             live_agy_backend: false,
             active_model: 0,
+            theme_id: "monochrome".into(),
         }
     }
 }
@@ -99,6 +101,11 @@ pub fn load_state(path: &Path) -> SavedUiState {
                     st.active_model = idx;
                 }
             }
+            "theme" => {
+                if !val.is_empty() {
+                    st.theme_id = val.to_string();
+                }
+            }
             _ => {}
         }
     }
@@ -139,7 +146,8 @@ pub fn save_state(path: &Path, st: &SavedUiState) {
          skin={}\n\
          atom_align={}\n\
          live_agy_backend={}\n\
-         active_model={}\n",
+         active_model={}\n\
+         theme={}\n",
         st.show_sidebar,
         st.show_aux,
         st.split_chat,
@@ -150,6 +158,7 @@ pub fn save_state(path: &Path, st: &SavedUiState) {
         align_str,
         st.live_agy_backend,
         st.active_model,
+        st.theme_id,
     );
     let _ = fs::write(path, body);
 }

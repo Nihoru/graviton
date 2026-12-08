@@ -3,6 +3,10 @@ use crate::atom::{
 };
 use crate::model::*;
 use crate::persistence::{SavedUiState, load_state, save_state};
+use crate::theme::{
+    MONOCHROME_THEME, Theme, ThemeEntry, create_theme_template, discover_themes,
+    install_theme_file, parse_theme_file,
+};
 use crate::workspace::{
     build_mention_candidates, discover_customizations, execute_shell_command, find_agy_binary,
     inspect_git_review, scan_workspace_files,
@@ -23,6 +27,8 @@ pub enum ClickAction {
     ToggleSplit,
     ToggleLiveBackend,
     OpenModelPicker,
+    OpenThemePicker,
+    CycleTheme,
     CycleMode,
     OpenAtomLab,
     OpenCommandPalette,
@@ -88,6 +94,9 @@ pub enum ClickAction {
     CloseModal,
     EquipSkin(AtomSkinId),
     SelectModel(usize),
+    SelectTheme(usize),
+    InstallThemeFromInput,
+    CreateThemeTemplate,
     ExecutePaletteItem(usize),
     AtomCtxDance,
     AtomCtxOpenLab,
@@ -110,6 +119,7 @@ pub enum ModalKind {
     AtomLab,
     CommandPalette,
     ModelPicker,
+    ThemePicker,
     Help,
     AtomContextMenu { x: u16, y: u16 },
     NewProject,
@@ -167,6 +177,7 @@ pub enum PaletteActionKind {
     ToggleSplit,
     OpenAtomLab,
     OpenModelPicker,
+    OpenThemePicker,
     CycleMode,
     FlipAtomSide,
     CycleAtomSkin,
@@ -221,6 +232,12 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         shortcut: "Ctrl+M",
         category: "Agent",
         kind: PaletteActionKind::OpenModelPicker,
+    },
+    PaletteCommand {
+        title: "Theme Picker & Install Custom Theme",
+        shortcut: "Ctrl+T",
+        category: "Theme",
+        kind: PaletteActionKind::OpenThemePicker,
     },
     PaletteCommand {
         title: "Cycle Agent Mode (Planning / Fast / Ask / Swarm)",
@@ -397,6 +414,14 @@ pub struct App {
     pub modal_field_b: String,
     pub modal_focus_field: usize,
 
+    // Themes
+    pub themes: Vec<ThemeEntry>,
+    pub active_theme_idx: usize,
+    pub theme: Theme,
+    pub themes_dir: Option<PathBuf>,
+    pub theme_input: String,
+    pub theme_input_focused: bool,
+
     // Runtime & mouse hit-testing
     pub hit_regions: Vec<HitRegion>,
     pub sidebar_rect: Rect,
@@ -415,8 +440,10 @@ impl App {
     pub fn new(
         initial_dir: PathBuf,
         skin_override: Option<AtomSkinId>,
+        theme_override: Option<String>,
         live_override: bool,
         state_path: Option<PathBuf>,
+        themes_dir: Option<PathBuf>,
     ) -> Self {
         let saved = state_path
             .as_deref()
@@ -428,6 +455,25 @@ impl App {
         } else {
             saved.live_agy_backend
         };
+        let mut themes = discover_themes(themes_dir.as_deref());
+        let target_theme = theme_override.unwrap_or(saved.theme_id);
+        let mut active_theme_idx = themes
+            .iter()
+            .position(|t| t.id == target_theme || t.name.eq_ignore_ascii_case(&target_theme))
+            .unwrap_or(0);
+        if active_theme_idx == 0 && target_theme != "monochrome" {
+            let p = PathBuf::from(&target_theme);
+            if p.is_file()
+                && let Some(parsed) = parse_theme_file(&p)
+            {
+                themes.push(parsed);
+                active_theme_idx = themes.len() - 1;
+            }
+        }
+        let active_theme = themes
+            .get(active_theme_idx)
+            .map(|t| t.theme)
+            .unwrap_or(MONOCHROME_THEME);
         let (tx, rx) = mpsc::channel();
         let agy_binary = find_agy_binary();
         let skills = discover_customizations();
@@ -742,6 +788,13 @@ impl App {
             modal_field_b: String::new(),
             modal_focus_field: 0,
 
+            themes,
+            active_theme_idx,
+            theme: active_theme,
+            themes_dir,
+            theme_input: String::new(),
+            theme_input_focused: false,
+
             hit_regions: Vec::with_capacity(128),
             sidebar_rect: Rect::default(),
             chat_rect: Rect::default(),
@@ -756,10 +809,97 @@ impl App {
         }
     }
 
+    pub fn active_theme_entry(&self) -> &ThemeEntry {
+        &self.themes[self.active_theme_idx]
+    }
+
+    pub fn reload_themes(&mut self) {
+        let cur_id = self
+            .themes
+            .get(self.active_theme_idx)
+            .map(|t| t.id.clone())
+            .unwrap_or_else(|| "monochrome".into());
+        self.themes = discover_themes(self.themes_dir.as_deref());
+        self.active_theme_idx = self
+            .themes
+            .iter()
+            .position(|t| t.id == cur_id)
+            .unwrap_or(0);
+        self.theme = self.themes[self.active_theme_idx].theme;
+    }
+
+    pub fn equip_theme_idx(&mut self, idx: usize) {
+        if let Some(entry) = self.themes.get(idx) {
+            self.active_theme_idx = idx;
+            self.theme = entry.theme;
+            let name = entry.name.clone();
+            self.set_toast(format!("Theme: {}", name));
+            self.save_ui_state();
+        }
+    }
+
+    pub fn install_theme_from_path(&mut self, raw_path: &str) -> bool {
+        let expanded = if let Some(rest) = raw_path.strip_prefix("~/")
+            && let Ok(home) = std::env::var("HOME")
+        {
+            PathBuf::from(home).join(rest)
+        } else {
+            PathBuf::from(raw_path)
+        };
+        let Some(dir) = self.themes_dir.clone() else {
+            self.set_toast("No config directory available for theme installation");
+            return false;
+        };
+        match install_theme_file(&expanded, &dir) {
+            Ok(entry) => {
+                let id = entry.id.clone();
+                let name = entry.name.clone();
+                self.themes = discover_themes(Some(&dir));
+                self.active_theme_idx = self.themes.iter().position(|t| t.id == id).unwrap_or(0);
+                self.theme = self.themes[self.active_theme_idx].theme;
+                self.save_ui_state();
+                self.set_toast(format!("Installed & equipped theme: {}", name));
+                true
+            }
+            Err(e) => {
+                self.set_toast(e);
+                false
+            }
+        }
+    }
+
+    pub fn create_custom_theme_template(&mut self, name: &str) -> bool {
+        let Some(dir) = self.themes_dir.clone() else {
+            self.set_toast("No config directory available for themes");
+            return false;
+        };
+        match create_theme_template(name, &dir) {
+            Ok(entry) => {
+                let id = entry.id.clone();
+                let src = entry.source.clone();
+                self.themes = discover_themes(Some(&dir));
+                self.active_theme_idx = self.themes.iter().position(|t| t.id == id).unwrap_or(0);
+                self.theme = self.themes[self.active_theme_idx].theme;
+                self.save_ui_state();
+                self.set_toast(format!("Created template: {}", src));
+                true
+            }
+            Err(e) => {
+                self.set_toast(e);
+                false
+            }
+        }
+    }
+
     pub fn save_ui_state(&self) {
         let Some(path) = &self.state_path else {
             return;
         };
+        let theme_id = self
+            .themes
+            .get(self.active_theme_idx)
+            .map(|t| t.id.clone())
+            .unwrap_or_else(|| "monochrome".into());
         let st = SavedUiState {
             show_sidebar: self.show_sidebar,
             show_aux: self.show_aux,
@@ -771,6 +911,7 @@ impl App {
             atom_align: self.atom_align,
             live_agy_backend: self.global_settings.live_agy_backend,
             active_model: self.active_model,
+            theme_id,
         };
         save_state(path, &st);
     }
@@ -1396,6 +1537,23 @@ impl App {
                     self.set_toast(format!("Cycled skin: {}", self.skin.name()));
                 }
             }
+            "/theme" => {
+                if arg.is_empty() {
+                    self.dispatch_action(ClickAction::OpenThemePicker);
+                } else if let Some(path_str) = arg.strip_prefix("install ") {
+                    self.install_theme_from_path(path_str.trim());
+                } else if let Some(name_str) = arg.strip_prefix("new ") {
+                    self.create_custom_theme_template(name_str.trim());
+                } else if let Some(idx) = self
+                    .themes
+                    .iter()
+                    .position(|t| t.id.eq_ignore_ascii_case(arg) || t.name.eq_ignore_ascii_case(arg))
+                {
+                    self.equip_theme_idx(idx);
+                } else {
+                    self.install_theme_from_path(arg);
+                }
+            }
             "/sleep" => {
                 if let Some(idx) = self.models.iter().position(|m| m.quota_pct == 0) {
                     self.active_model = idx;
@@ -1635,6 +1793,15 @@ impl App {
             }
             ClickAction::OpenModelPicker => {
                 self.modal = ModalKind::ModelPicker;
+            }
+            ClickAction::OpenThemePicker => {
+                self.reload_themes();
+                self.theme_input_focused = false;
+                self.modal = ModalKind::ThemePicker;
+            }
+            ClickAction::CycleTheme => {
+                let next = (self.active_theme_idx + 1) % self.themes.len().max(1);
+                self.equip_theme_idx(next);
             }
             ClickAction::CycleMode => {
                 let next = self.active_conv().mode.next();
@@ -1961,6 +2128,32 @@ impl App {
                     }
                 }
             }
+            ClickAction::SelectTheme(i) => {
+                self.equip_theme_idx(i);
+                self.modal = ModalKind::None;
+            }
+            ClickAction::InstallThemeFromInput => {
+                let p = self.theme_input.trim().to_string();
+                if p.is_empty() {
+                    self.theme_input_focused = true;
+                    self.set_toast("Enter path to .conf theme file");
+                } else if self.install_theme_from_path(&p) {
+                    self.theme_input.clear();
+                    self.theme_input_focused = false;
+                }
+            }
+            ClickAction::CreateThemeTemplate => {
+                let name = if self.theme_input.trim().is_empty() {
+                    "custom-mono"
+                } else {
+                    self.theme_input.trim()
+                }
+                .to_string();
+                if self.create_custom_theme_template(&name) {
+                    self.theme_input.clear();
+                    self.theme_input_focused = false;
+                }
+            }
             ClickAction::ExecutePaletteItem(i) => {
                 let list = self.filtered_palette();
                 if let Some((_, cmd)) = list.get(i) {
@@ -2070,6 +2263,7 @@ impl App {
             PaletteActionKind::ToggleSplit => self.dispatch_action(ClickAction::ToggleSplit),
             PaletteActionKind::OpenAtomLab => self.dispatch_action(ClickAction::OpenAtomLab),
             PaletteActionKind::OpenModelPicker => self.dispatch_action(ClickAction::OpenModelPicker),
+            PaletteActionKind::OpenThemePicker => self.dispatch_action(ClickAction::OpenThemePicker),
             PaletteActionKind::CycleMode => self.dispatch_action(ClickAction::CycleMode),
             PaletteActionKind::FlipAtomSide => self.atom_align = self.atom_align.toggle(),
             PaletteActionKind::CycleAtomSkin => {
@@ -2139,6 +2333,14 @@ impl App {
                 }
                 KeyCode::Char('m' | 'ь') => {
                     self.dispatch_action(ClickAction::OpenModelPicker);
+                    return;
+                }
+                KeyCode::Char('t' | 'е') => {
+                    if self.modal == ModalKind::ThemePicker {
+                        self.modal = ModalKind::None;
+                    } else {
+                        self.dispatch_action(ClickAction::OpenThemePicker);
+                    }
                     return;
                 }
                 KeyCode::Char('o' | 'щ') => {
@@ -2403,6 +2605,44 @@ impl App {
                 }
                 _ => {}
             },
+            ModalKind::ThemePicker => {
+                if self.theme_input_focused {
+                    match key.code {
+                        KeyCode::Tab => self.theme_input_focused = false,
+                        KeyCode::Enter => self.dispatch_action(ClickAction::InstallThemeFromInput),
+                        KeyCode::Backspace => {
+                            self.theme_input.pop();
+                        }
+                        KeyCode::Char(c) => {
+                            self.theme_input.push(c);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match key.code {
+                        KeyCode::Tab => self.theme_input_focused = true,
+                        KeyCode::Up => {
+                            if self.active_theme_idx > 0 {
+                                self.active_theme_idx -= 1;
+                                self.theme = self.themes[self.active_theme_idx].theme;
+                            }
+                        }
+                        KeyCode::Down => {
+                            if self.active_theme_idx + 1 < self.themes.len() {
+                                self.active_theme_idx += 1;
+                                self.theme = self.themes[self.active_theme_idx].theme;
+                            }
+                        }
+                        KeyCode::Enter => {
+                            self.dispatch_action(ClickAction::SelectTheme(self.active_theme_idx));
+                        }
+                        KeyCode::Char('c') => {
+                            self.dispatch_action(ClickAction::CreateThemeTemplate);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             ModalKind::NewProject | ModalKind::NewAutomation => match key.code {
                 KeyCode::Tab => {
                     if self.modal == ModalKind::NewAutomation {
@@ -2619,7 +2859,7 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     fn test_app() -> App {
-        App::new(PathBuf::from("."), Some(AtomSkinId::V2), false, None)
+        App::new(PathBuf::from("."), Some(AtomSkinId::V2), None, false, None, None)
     }
 
     #[test]
@@ -2628,25 +2868,58 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
 
         {
-            let mut app = App::new(PathBuf::from("."), None, false, Some(tmp.clone()));
+            let mut app = App::new(PathBuf::from("."), None, None, false, Some(tmp.clone()), None);
             app.dispatch_action(ClickAction::ToggleSidebar);
             app.dispatch_action(ClickAction::ToggleAux);
             app.dispatch_action(ClickAction::ToggleSplit);
             app.dispatch_action(ClickAction::SelectAuxTab(AuxTab::Review));
             app.dispatch_action(ClickAction::SelectSidebarSection(SidebarSection::Skills));
             app.dispatch_action(ClickAction::EquipSkin(AtomSkinId::NeonCat));
+            app.dispatch_action(ClickAction::SelectTheme(1));
             app.save_ui_state();
         }
 
-        let restored = App::new(PathBuf::from("."), None, false, Some(tmp.clone()));
+        let restored = App::new(PathBuf::from("."), None, None, false, Some(tmp.clone()), None);
         assert!(!restored.show_sidebar);
         assert!(!restored.show_aux);
         assert!(restored.split_chat);
         assert_eq!(restored.aux_tab, AuxTab::Review);
         assert_eq!(restored.sidebar_section, SidebarSection::Skills);
         assert_eq!(restored.skin, AtomSkinId::NeonCat);
+        assert_eq!(restored.active_theme_entry().id, "atom-slate");
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn custom_theme_install_and_monochrome_work() {
+        let base = std::env::temp_dir().join("graviton_test_themes_dir");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let src_file = base.join("source_nord.conf");
+        std::fs::write(
+            &src_file,
+            "name=Nord Mono\nbg_deep=#0a0c10\nborder_focus=#d8dee9\n",
+        )
+        .unwrap();
+
+        let themes_dir = base.join("installed");
+        let mut app = App::new(
+            PathBuf::from("."),
+            None,
+            None,
+            false,
+            None,
+            Some(themes_dir.clone()),
+        );
+        assert_eq!(app.active_theme_entry().id, "monochrome");
+
+        assert!(app.install_theme_from_path(&src_file.display().to_string()));
+        assert_eq!(app.active_theme_entry().name, "Nord Mono");
+        assert!(themes_dir.join("source_nord.conf").is_file());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -2752,6 +3025,7 @@ mod tests {
             ModalKind::AtomLab,
             ModalKind::CommandPalette,
             ModalKind::ModelPicker,
+            ModalKind::ThemePicker,
             ModalKind::Help,
             ModalKind::NewProject,
             ModalKind::NewAutomation,
