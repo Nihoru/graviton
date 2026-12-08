@@ -1,6 +1,7 @@
 mod app;
 mod atom;
 mod model;
+mod persistence;
 mod theme;
 mod ui;
 mod workspace;
@@ -31,8 +32,8 @@ struct Args {
     project: Option<PathBuf>,
 
     /// Initial Atom mascot skin (v2, atom, chibi, base-qt, neon-cat)
-    #[arg(short, long, default_value = "v2")]
-    skin: String,
+    #[arg(short, long)]
+    skin: Option<String>,
 
     /// Start with live `agy -p` CLI backend enabled
     #[arg(long)]
@@ -44,9 +45,14 @@ fn main() -> Result<()> {
     let project_dir = args
         .project
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let skin = AtomSkinId::from_str(&args.skin).unwrap_or(AtomSkinId::V2);
+    let skin_override = args.skin.as_deref().and_then(AtomSkinId::from_str);
 
-    let mut app = App::new(project_dir, skin, args.live);
+    let mut app = App::new(
+        project_dir,
+        skin_override,
+        args.live,
+        persistence::default_state_path(),
+    );
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -63,6 +69,7 @@ fn main() -> Result<()> {
     terminal.clear()?;
 
     let res = run_event_loop(&mut terminal, &mut app);
+    app.save_ui_state();
 
     disable_raw_mode()?;
     execute!(

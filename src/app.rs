@@ -2,6 +2,7 @@ use crate::atom::{
     AtomAlign, AtomSkinId, AtomState, SwarmMiniAtom, TintMode, detect_user_mood,
 };
 use crate::model::*;
+use crate::persistence::{SavedUiState, load_state, save_state};
 use crate::workspace::{
     build_mention_candidates, discover_customizations, execute_shell_command, find_agy_binary,
     inspect_git_review, scan_workspace_files,
@@ -405,12 +406,28 @@ pub struct App {
     pub status_toast_ticks: u64,
 
     pub sim_turn: Option<SimTurn>,
+    pub state_path: Option<PathBuf>,
     pub tx: Sender<AsyncEvent>,
     pub rx: Receiver<AsyncEvent>,
 }
 
 impl App {
-    pub fn new(initial_dir: PathBuf, skin: AtomSkinId, live_backend: bool) -> Self {
+    pub fn new(
+        initial_dir: PathBuf,
+        skin_override: Option<AtomSkinId>,
+        live_override: bool,
+        state_path: Option<PathBuf>,
+    ) -> Self {
+        let saved = state_path
+            .as_deref()
+            .map(load_state)
+            .unwrap_or_default();
+        let skin = skin_override.unwrap_or(saved.skin);
+        let live_backend = if live_override {
+            true
+        } else {
+            saved.live_agy_backend
+        };
         let (tx, rx) = mpsc::channel();
         let agy_binary = find_agy_binary();
         let skills = discover_customizations();
@@ -542,22 +559,25 @@ impl App {
         let mut global_settings = GlobalSettings::default();
         global_settings.live_agy_backend = live_backend;
 
+        let models = ModelSpec::defaults();
+        let active_model = saved.active_model.min(models.len().saturating_sub(1));
+
         Self {
             should_quit: false,
             tick: 0,
             focus: FocusPane::Composer,
-            show_sidebar: true,
-            show_aux: true,
-            split_chat: false,
-            show_overview: true,
+            show_sidebar: saved.show_sidebar,
+            show_aux: saved.show_aux,
+            split_chat: saved.split_chat,
+            show_overview: saved.show_overview,
 
-            sidebar_section: SidebarSection::Conversations,
-            aux_tab: AuxTab::Artifacts,
+            sidebar_section: saved.sidebar_section,
+            aux_tab: saved.aux_tab,
             settings_project_scope: false,
             global_settings,
 
-            models: ModelSpec::defaults(),
-            active_model: 0,
+            models,
+            active_model,
             agy_binary,
 
             projects,
@@ -705,7 +725,7 @@ impl App {
             popup_idx: 0,
 
             skin,
-            atom_align: AtomAlign::Right,
+            atom_align: saved.atom_align,
             atom_state: AtomState::Idle,
             atom_mood_override: None,
             atom_speech: "Ready! Click me to dance ~".into(),
@@ -730,9 +750,29 @@ impl App {
             status_toast_ticks: 0,
 
             sim_turn: None,
+            state_path,
             tx,
             rx,
         }
+    }
+
+    pub fn save_ui_state(&self) {
+        let Some(path) = &self.state_path else {
+            return;
+        };
+        let st = SavedUiState {
+            show_sidebar: self.show_sidebar,
+            show_aux: self.show_aux,
+            split_chat: self.split_chat,
+            show_overview: self.show_overview,
+            sidebar_section: self.sidebar_section,
+            aux_tab: self.aux_tab,
+            skin: self.skin,
+            atom_align: self.atom_align,
+            live_agy_backend: self.global_settings.live_agy_backend,
+            active_model: self.active_model,
+        };
+        save_state(path, &st);
     }
 
     pub fn active_project(&self) -> &ProjectItem {
@@ -1457,6 +1497,7 @@ impl App {
                 self.set_toast(format!("Unknown command: {} (try /help)", cmd));
             }
         }
+        self.save_ui_state();
     }
 
     pub fn run_command_with_policy(&mut self, cmd: String) {
@@ -2018,6 +2059,7 @@ impl App {
                 }
             }
         }
+        self.save_ui_state();
     }
 
     fn run_palette_action(&mut self, kind: PaletteActionKind) {
@@ -2053,6 +2095,7 @@ impl App {
             PaletteActionKind::ToggleLive => self.toggle_live_backend(),
             PaletteActionKind::Quit => self.should_quit = true,
         }
+        self.save_ui_state();
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
@@ -2110,41 +2153,49 @@ impl App {
             match key.code {
                 KeyCode::Char('a' | 'ф') => {
                     self.atom_align = self.atom_align.toggle();
+                    self.save_ui_state();
                     return;
                 }
                 KeyCode::Char('s' | 'ы') => {
                     self.skin = self.skin.next();
                     self.set_toast(format!("Skin: {}", self.skin.name()));
+                    self.save_ui_state();
                     return;
                 }
                 KeyCode::Char('1') => {
                     self.show_aux = true;
                     self.aux_tab = AuxTab::Subagents;
+                    self.save_ui_state();
                     return;
                 }
                 KeyCode::Char('2') => {
                     self.show_aux = true;
                     self.aux_tab = AuxTab::Tasks;
+                    self.save_ui_state();
                     return;
                 }
                 KeyCode::Char('3') => {
                     self.show_aux = true;
                     self.aux_tab = AuxTab::Artifacts;
+                    self.save_ui_state();
                     return;
                 }
                 KeyCode::Char('4') => {
                     self.show_aux = true;
                     self.aux_tab = AuxTab::Review;
+                    self.save_ui_state();
                     return;
                 }
                 KeyCode::Char('5') => {
                     self.show_aux = true;
                     self.aux_tab = AuxTab::Terminals;
+                    self.save_ui_state();
                     return;
                 }
                 KeyCode::Char('6') => {
                     self.show_aux = true;
                     self.aux_tab = AuxTab::Swarm;
+                    self.save_ui_state();
                     return;
                 }
                 _ => {}
@@ -2568,7 +2619,34 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     fn test_app() -> App {
-        App::new(PathBuf::from("."), AtomSkinId::V2, false)
+        App::new(PathBuf::from("."), Some(AtomSkinId::V2), false, None)
+    }
+
+    #[test]
+    fn panel_state_persists_across_sessions() {
+        let tmp = std::env::temp_dir().join("graviton_test_state.conf");
+        let _ = std::fs::remove_file(&tmp);
+
+        {
+            let mut app = App::new(PathBuf::from("."), None, false, Some(tmp.clone()));
+            app.dispatch_action(ClickAction::ToggleSidebar);
+            app.dispatch_action(ClickAction::ToggleAux);
+            app.dispatch_action(ClickAction::ToggleSplit);
+            app.dispatch_action(ClickAction::SelectAuxTab(AuxTab::Review));
+            app.dispatch_action(ClickAction::SelectSidebarSection(SidebarSection::Skills));
+            app.dispatch_action(ClickAction::EquipSkin(AtomSkinId::NeonCat));
+            app.save_ui_state();
+        }
+
+        let restored = App::new(PathBuf::from("."), None, false, Some(tmp.clone()));
+        assert!(!restored.show_sidebar);
+        assert!(!restored.show_aux);
+        assert!(restored.split_chat);
+        assert_eq!(restored.aux_tab, AuxTab::Review);
+        assert_eq!(restored.sidebar_section, SidebarSection::Skills);
+        assert_eq!(restored.skin, AtomSkinId::NeonCat);
+
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]

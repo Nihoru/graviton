@@ -36,9 +36,10 @@ A Rust TUI workspace inspired by **Antigravity 2.0**, styled around the **Atom**
 - **Mouse & Keyboard Parity**
   - Every tab, sidebar item, tool card, approval button, Kanban card, modal, and Atom sprite is directly clickable.
   - Global `Ctrl` / `Alt` shortcuts include Russian keyboard layout fallbacks.
-- **Dual Backend**
+- **Dual Backend & Session Memory**
   - **Simulator (`agy:Sim`, default)**: Instant local simulation paired with real workspace indexing, real `git diff`, real `~/.gemini` skill discovery, and real terminal command execution.
   - **Live Antigravity CLI (`--live` / `/live`)**: Streams responses line-by-line from `agy -p` with active `--mode` and `--sandbox` flags.
+  - **Persistent Layout**: Panel visibility, active tabs, split view, Atom skin, alignment, and active model are saved to `~/.config/graviton/state.conf` across sessions.
 
 ## Installation & Usage
 
