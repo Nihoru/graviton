@@ -1,0 +1,121 @@
+mod app;
+mod atom;
+mod model;
+mod theme;
+mod ui;
+mod workspace;
+
+use anyhow::Result;
+use app::App;
+use atom::AtomSkinId;
+use clap::Parser;
+use crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event,
+};
+use crossterm::execute;
+use crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode, enable_raw_mode,
+};
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use std::io;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+#[derive(Parser, Debug)]
+#[command(name = "graviton", about = "Graviton — Antigravity 2.0 TUI workspace with Atom mascot")]
+struct Args {
+    /// Initial workspace / project directory
+    #[arg(short, long)]
+    project: Option<PathBuf>,
+
+    /// Initial Atom mascot skin (v2, atom, chibi, base-qt, neon-cat)
+    #[arg(short, long, default_value = "v2")]
+    skin: String,
+
+    /// Start with live `agy -p` CLI backend enabled
+    #[arg(long)]
+    live: bool,
+}
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+    let project_dir = args
+        .project
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let skin = AtomSkinId::from_str(&args.skin).unwrap_or(AtomSkinId::V2);
+
+    let mut app = App::new(project_dir, skin, args.live);
+
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste,
+        SetTitle("Graviton")
+    )?;
+
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+    terminal.clear()?;
+
+    let res = run_event_loop(&mut terminal, &mut app);
+
+    disable_raw_mode()?;
+    execute!(
+        terminal.backend_mut(),
+        LeaveAlternateScreen,
+        DisableMouseCapture,
+        DisableBracketedPaste
+    )?;
+    terminal.show_cursor()?;
+
+    res
+}
+
+fn run_event_loop(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    app: &mut App,
+) -> Result<()> {
+    let tick_rate = Duration::from_millis(65);
+    let mut last_tick = Instant::now();
+
+    loop {
+        terminal.draw(|frame| ui::render(frame, app))?;
+
+        let timeout = tick_rate
+            .checked_sub(last_tick.elapsed())
+            .unwrap_or(Duration::ZERO);
+
+        if event::poll(timeout)? {
+            match event::read()? {
+                Event::Key(key) => app.handle_key(key),
+                Event::Mouse(mouse) => app.handle_mouse(mouse),
+                Event::Paste(pasted) => {
+                    for ch in pasted.chars() {
+                        if ch != '\r' {
+                            app.handle_key(crossterm::event::KeyEvent::from(
+                                crossterm::event::KeyCode::Char(ch),
+                            ));
+                        }
+                    }
+                }
+                Event::Resize(_, _) => {}
+                Event::FocusGained | Event::FocusLost => {}
+            }
+        }
+
+        if last_tick.elapsed() >= tick_rate {
+            app.on_tick();
+            last_tick = Instant::now();
+        }
+
+        if app.should_quit {
+            break;
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,17 @@
+[package]
+name = "graviton"
+version = "0.1.0"
+edition = "2024"
+description = "Graviton — Antigravity 2.0 TUI workspace in Rust with Atom mascot styling, mouse controls, and keyboard shortcuts"
+
+[[bin]]
+name = "graviton"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.6", features = ["derive"] }
+crossterm = "0.29"
+ratatui = "0.30"
+unicode-width = "0.2"
+walkdir = "2.5"
