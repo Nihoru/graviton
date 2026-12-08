@@ -1,6 +1,7 @@
 use crate::agent::{
     AgentEvent, AgentTurnInput, ProviderConfig, ProviderKind, default_provider_path,
-    load_provider_config, run_agent_turn, save_provider_config, test_provider_connection,
+    load_provider_config, run_agent_turn, save_provider_config, sync_models_and_limits,
+    test_provider_connection,
 };
 use crate::atom::{
     AtomAlign, AtomSkinId, AtomState, SwarmMiniAtom, TintMode, detect_user_mood,
@@ -102,6 +103,7 @@ pub enum ClickAction {
     CloseModal,
     EquipSkin(AtomSkinId),
     SelectModel(usize),
+    RefreshModels,
     SelectTheme(usize),
     InstallThemeFromInput,
     CreateThemeTemplate,
@@ -149,6 +151,10 @@ pub enum AsyncEvent {
         code: i32,
         output: String,
         task_id: Option<String>,
+    },
+    ModelsSynced {
+        models: Vec<ModelSpec>,
+        status: String,
     },
     Agent(AgentEvent),
 }
@@ -426,6 +432,7 @@ pub struct App {
     pub provider_path: Option<PathBuf>,
     pub provider_field: usize,
     pub provider_test_status: String,
+    pub model_sync_status: String,
     pub agent_busy: bool,
     pub pending_approvals: HashMap<usize, Sender<bool>>,
 
@@ -626,7 +633,7 @@ impl App {
         let models = ModelSpec::defaults();
         let active_model = saved.active_model.min(models.len().saturating_sub(1));
 
-        Self {
+        let mut app = Self {
             should_quit: false,
             tick: 0,
             focus: FocusPane::Composer,
@@ -817,6 +824,7 @@ impl App {
             provider_path,
             provider_field: 0,
             provider_test_status: String::new(),
+            model_sync_status: "Press Refresh or r to sync models & limits".into(),
             agent_busy: false,
             pending_approvals: HashMap::new(),
 
@@ -830,7 +838,22 @@ impl App {
             state_path,
             tx,
             rx,
+        };
+        if app.state_path.is_some() {
+            app.trigger_model_sync();
         }
+        app
+    }
+
+    pub fn trigger_model_sync(&mut self) {
+        self.model_sync_status = "Syncing models & limits…".into();
+        let cfg = self.provider.clone();
+        let agy_bin = self.agy_binary.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let (models, status) = sync_models_and_limits(&cfg, agy_bin.as_deref());
+            let _ = tx.send(AsyncEvent::ModelsSynced { models, status });
+        });
     }
 
     pub fn active_theme_entry(&self) -> &ThemeEntry {
@@ -971,7 +994,7 @@ impl App {
     }
 
     pub fn current_atom_visual_state(&self) -> AtomState {
-        if self.active_model().quota_pct == 0 {
+        if self.active_model().is_exhausted() {
             return AtomState::Sleeping;
         }
         if self.atom_dance_ticks > 0 {
@@ -986,7 +1009,7 @@ impl App {
     }
 
     pub fn current_atom_tint(&self) -> Option<TintMode> {
-        if self.active_model().quota_pct == 0 {
+        if self.active_model().is_exhausted() {
             return Some(TintMode::Sleep);
         }
         if !self.swarm_crew.is_empty() || self.atom_state == AtomState::Delegating {
@@ -1170,6 +1193,18 @@ impl App {
                         },
                         45,
                     );
+                }
+                AsyncEvent::ModelsSynced { models, status } => {
+                    let prev_id = self.active_model().id.clone();
+                    if !models.is_empty() {
+                        self.models = models;
+                        self.active_model = self
+                            .models
+                            .iter()
+                            .position(|m| m.id == prev_id)
+                            .unwrap_or(0);
+                    }
+                    self.model_sync_status = status;
                 }
                 AsyncEvent::Agent(aev) => match aev {
                     AgentEvent::Status {
@@ -1360,7 +1395,7 @@ impl App {
             return;
         }
 
-        if self.active_model().quota_pct == 0 {
+        if self.active_model().is_exhausted() {
             let id = self.alloc_msg_id();
             self.active_conv_mut().messages.push(ChatMessage {
                 id,
@@ -1428,7 +1463,8 @@ impl App {
             conv_idx,
             cwd: proj.path.clone(),
             mode: conv.mode,
-            model_display: self.active_model().display_name.into(),
+            model_id: self.active_model().id.clone(),
+            model_display: self.active_model().display_name.clone(),
             history,
             user_prompt: raw,
             attachments,
@@ -1504,7 +1540,7 @@ impl App {
                 self.dispatch_action(ClickAction::OpenProviderConfig);
             }
             "/sleep" => {
-                if let Some(idx) = self.models.iter().position(|m| m.quota_pct == 0) {
+                if let Some(idx) = self.models.iter().position(|m| m.is_exhausted()) {
                     self.active_model = idx;
                     self.atom_state = AtomState::Sleeping;
                     self.set_atom_speech("Out of quota · Zzz…", 70);
@@ -1768,6 +1804,7 @@ impl App {
                 if let Some(p) = &self.provider_path {
                     save_provider_config(p, &self.provider);
                 }
+                self.trigger_model_sync();
                 self.modal = ModalKind::None;
                 self.set_toast(format!("Provider saved: {}", self.provider.kind.label()));
             }
@@ -2006,7 +2043,7 @@ impl App {
                     self.skin = self.skin.next();
                     self.set_toast(format!("Switched Atom skin -> {}", self.skin.name()));
                     self.set_atom_speech(format!("{}!", self.skin.name()), 40);
-                } else if self.active_model().quota_pct == 0 {
+                } else if self.active_model().is_exhausted() {
                     self.set_atom_speech("Zzz… switch models to wake me!", 45);
                 } else {
                     self.atom_dance_ticks = 36;
@@ -2105,10 +2142,10 @@ impl App {
             }
             ClickAction::SelectModel(i) => {
                 if i < self.models.len() {
-                    let was_sleep = self.active_model().quota_pct == 0;
+                    let was_sleep = self.active_model().is_exhausted();
                     self.active_model = i;
                     self.modal = ModalKind::None;
-                    if self.models[i].quota_pct == 0 {
+                    if self.models[i].is_exhausted() {
                         self.atom_state = AtomState::Sleeping;
                         self.set_atom_speech("Quota 0% · Zzz…", 60);
                     } else if was_sleep {
@@ -2118,6 +2155,9 @@ impl App {
                         self.set_toast(format!("Model: {}", self.models[i].display_name));
                     }
                 }
+            }
+            ClickAction::RefreshModels => {
+                self.trigger_model_sync();
             }
             ClickAction::SelectTheme(i) => {
                 self.equip_theme_idx(i);
@@ -2172,11 +2212,11 @@ impl App {
             }
             ClickAction::AtomCtxToggleSleep => {
                 self.modal = ModalKind::None;
-                if self.active_model().quota_pct == 0 {
+                if self.active_model().is_exhausted() {
                     self.active_model = 0;
                     self.atom_state = AtomState::Idle;
                     self.set_atom_speech("Woke up!", 40);
-                } else if let Some(idx) = self.models.iter().position(|m| m.quota_pct == 0) {
+                } else if let Some(idx) = self.models.iter().position(|m| m.is_exhausted()) {
                     self.active_model = idx;
                     self.atom_state = AtomState::Sleeping;
                     self.set_atom_speech("Zzz…", 60);
@@ -2602,6 +2642,9 @@ impl App {
                 }
                 KeyCode::Enter => {
                     self.dispatch_action(ClickAction::SelectModel(self.active_model));
+                }
+                KeyCode::Char('r') => {
+                    self.dispatch_action(ClickAction::RefreshModels);
                 }
                 _ => {}
             },

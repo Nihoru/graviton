@@ -93,14 +93,12 @@ fn render_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let mode_label = format!("Mode:{}", app.active_conv().mode.label());
     let model = app.active_model().clone();
-    let quota_color = if model.quota_pct == 0 {
-        t.error
-    } else if model.quota_pct < 30 {
-        t.warning
-    } else {
-        t.atom_cyan
+    let quota_color = match model.quota_pct {
+        Some(0) => t.error,
+        Some(p) if p < 30 => t.warning,
+        _ => t.atom_cyan,
     };
-    let model_label = format!("{} {}%", model.short_name, model.quota_pct);
+    let model_label = format!("{} · {}", model.short_name, model.quota_badge());
     let provider_label = format!("API:{}", app.provider.kind.short_label());
     let is_split = app.split_chat;
     let theme_label = format!("Theme:{}", app.active_theme_entry().name);
@@ -1713,11 +1711,11 @@ fn render_palette_modal(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn render_model_picker_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
-    let rect = centered_rect(area, 62, 52);
+    let rect = centered_rect(area, 66, 58);
     frame.render_widget(Clear, rect);
     let block = Block::default()
         .title(Span::styled(
-            " Model Selection & Quota (Click or Enter) ",
+            " Model Selection & Quota (Click/Enter · r to Sync) ",
             Style::default().fg(t.atom_cyan).add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
@@ -1727,41 +1725,73 @@ fn render_model_picker_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(4), Constraint::Length(2)])
+        .split(inner);
+
     for i in 0..app.models.len() {
-        let y = inner.y + (i as u16) * 2;
-        if y + 1 >= inner.y + inner.height {
+        let y = chunks[0].y + (i as u16) * 2;
+        if y + 1 >= chunks[0].y + chunks[0].height {
             break;
         }
         let active = i == app.active_model;
         let bg = if active { t.bg_selected } else { t.bg_card };
-        let r = Rect::new(inner.x, y, inner.width, 2);
+        let r = Rect::new(chunks[0].x, y, chunks[0].width, 2);
         frame.render_widget(Block::default().style(Style::default().bg(bg)), r);
         let m_quota = app.models[i].quota_pct;
-        let m_name = app.models[i].display_name;
-        let m_tier = app.models[i].tier;
-        let qcol = if m_quota == 0 {
-            t.error
-        } else if m_quota < 40 {
-            t.warning
-        } else {
-            t.hydrogen_mint
+        let m_badge = app.models[i].quota_badge();
+        let m_name = app.models[i].display_name.clone();
+        let m_tier = app.models[i].tier.clone();
+        let qcol = match m_quota {
+            Some(0) => t.error,
+            Some(p) if p < 40 => t.warning,
+            Some(_) => t.hydrogen_mint,
+            None => t.text_secondary,
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(if active { " ▸ " } else { "   " }, Style::default().fg(t.atom_cyan)),
                 Span::styled(m_name, Style::default().fg(t.text_primary).add_modifier(Modifier::BOLD)),
-                Span::styled(format!("  [{}% quota]", m_quota), Style::default().fg(qcol)),
+                Span::styled(format!("  [{}]", m_badge), Style::default().fg(qcol)),
             ])),
-            Rect::new(inner.x, y, inner.width, 1),
+            Rect::new(chunks[0].x, y, chunks[0].width, 1),
         );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 format!("     {}", m_tier),
                 Style::default().fg(t.text_muted),
             ))),
-            Rect::new(inner.x, y + 1, inner.width, 1),
+            Rect::new(chunks[0].x, y + 1, chunks[0].width, 1),
         );
         hit(app, r, ClickAction::SelectModel(i));
+    }
+
+    let sync_r = Rect::new(chunks[1].x + 1, chunks[1].y, 26, 1);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "[ ↻ Sync Models & Limits ]",
+            Style::default().fg(t.atom_cyan).bg(t.bg_elevated).add_modifier(Modifier::BOLD),
+        ))),
+        sync_r,
+    );
+    hit(app, sync_r, ClickAction::RefreshModels);
+
+    let close_r = Rect::new(chunks[1].x + chunks[1].width.saturating_sub(10), chunks[1].y, 9, 1);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled("[ Close ]", Style::default().fg(t.error)))),
+        close_r,
+    );
+    hit(app, close_r, ClickAction::CloseModal);
+
+    if chunks[1].height >= 2 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!(" {}", app.model_sync_status),
+                Style::default().fg(t.text_muted),
+            ))),
+            Rect::new(chunks[1].x, chunks[1].y + 1, chunks[1].width, 1),
+        );
     }
 }
 
@@ -1782,7 +1812,7 @@ fn render_atom_context_menu(frame: &mut Frame, app: &mut App, area: Rect, x: u16
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
-    let sleep_lbl = if app.active_model().quota_pct == 0 {
+    let sleep_lbl = if app.active_model().is_exhausted() {
         "☀ Wake Atom Up"
     } else {
         "☾ Quota Sleep (Zzz)"

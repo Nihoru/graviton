@@ -1,5 +1,5 @@
-use crate::atom::AtomState;
-use crate::model::{AccessPolicy, AgentMode, OverviewStep, StepStatus, ToolExecutionPolicy};
+use crate::atom::{AtomState, TintMode};
+use crate::model::{AccessPolicy, AgentMode, ModelSpec, OverviewStep, StepStatus, ToolExecutionPolicy};
 use crate::workspace::execute_shell_command;
 use serde_json::{Value, json};
 use std::fs;
@@ -386,6 +386,7 @@ pub struct AgentTurnInput {
     pub conv_idx: usize,
     pub cwd: PathBuf,
     pub mode: AgentMode,
+    pub model_id: String,
     pub model_display: String,
     pub history: Vec<(String, String)>, // ("user" | "assistant", text)
     pub user_prompt: String,
@@ -444,20 +445,30 @@ pub fn run_agent_turn(req: AgentTurnInput, tx: Sender<AgentEvent>) {
             api_key,
             label,
         } => {
+            let effective_model = if !req.model_id.is_empty() && req.provider.kind == ProviderKind::Auto {
+                req.model_id.clone()
+            } else {
+                model
+            };
             let _ = tx.send(AgentEvent::Status {
                 conv_idx,
                 atom_state: AtomState::Thinking,
                 speech: format!("Thinking ({})…", label),
             });
-            run_openai_tool_loop(&req, &base_url, &model, &api_key, &tx);
+            run_openai_tool_loop(&req, &base_url, &effective_model, &api_key, &tx);
         }
         ResolvedBackend::Gemini { model, api_key } => {
+            let effective_model = if req.model_id.starts_with("gemini-") && !req.model_id.contains("4-") {
+                req.model_id.clone()
+            } else {
+                model
+            };
             let _ = tx.send(AgentEvent::Status {
                 conv_idx,
                 atom_state: AtomState::Thinking,
-                speech: format!("Thinking ({})…", model),
+                speech: format!("Thinking ({})…", effective_model),
             });
-            run_gemini_tool_loop(&req, &model, &api_key, &tx);
+            run_gemini_tool_loop(&req, &effective_model, &api_key, &tx);
         }
         ResolvedBackend::AgyCli(bin) => {
             run_agy_cli(&req, &bin, &tx);
@@ -1310,6 +1321,9 @@ fn run_agy_cli(req: &AgentTurnInput, bin: &Path, tx: &Sender<AgentEvent>) {
         "--mode",
         mode_arg,
     ]);
+    if !req.model_id.is_empty() && req.model_id != "quota-exhausted-demo" {
+        cmd.args(["--model", &req.model_id]);
+    }
     if req.sandbox {
         cmd.arg("--sandbox");
     }
@@ -1357,4 +1371,310 @@ fn run_agy_cli(req: &AgentTurnInput, bin: &Path, tx: &Sender<AgentEvent>) {
             });
         }
     }
+}
+
+fn variant_for_model_id(id: &str) -> TintMode {
+    let low = id.to_lowercase();
+    if low.contains("hydrogen") {
+        TintMode::Hydrogen
+    } else if low.contains("neon") {
+        TintMode::Neon
+    } else if low.contains("carbon") {
+        TintMode::Carbon
+    } else if low.contains("pro") || low.contains("orchestrator") {
+        TintMode::Orchestrator
+    } else {
+        TintMode::None
+    }
+}
+
+fn short_model_name(name: &str) -> String {
+    let tail = name.rsplit('/').next().unwrap_or(name);
+    let cleaned = tail
+        .trim_end_matches(".gguf")
+        .replace("Gemini ", "")
+        .replace("gemini-", "");
+    cleaned.chars().take(16).collect()
+}
+
+fn read_atom_limits_map() -> std::collections::HashMap<String, (bool, Option<f64>)> {
+    let mut map = std::collections::HashMap::new();
+    let home = std::env::var("ATOM_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| format!("{}/.antigravity-atom", h))
+        });
+    let Some(dir) = home else {
+        return map;
+    };
+    let path = PathBuf::from(dir).join("limits.json");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return map;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return map;
+    };
+    if let Some(models) = val["models"].as_object() {
+        for (k, entry) in models {
+            let limited = entry["limited"].as_bool().unwrap_or(false);
+            let until = entry["until"].as_f64();
+            map.insert(k.to_lowercase(), (limited, until));
+        }
+    }
+    map
+}
+
+fn parse_agy_usage_json(raw: &str) -> std::collections::HashMap<String, (u8, String)> {
+    let mut quotas = std::collections::HashMap::new();
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return quotas;
+    };
+    let mut inspect_bucket = |key: &str, obj: &Value| {
+        let pct = obj["remaining_fraction"]
+            .as_f64()
+            .or_else(|| obj["remainingFraction"].as_f64())
+            .map(|f| (f * 100.0).round().clamp(0.0, 100.0) as u8)
+            .or_else(|| {
+                obj["remaining_percentage"]
+                    .as_f64()
+                    .or_else(|| obj["remainingPercentage"].as_f64())
+                    .map(|p| p.round().clamp(0.0, 100.0) as u8)
+            });
+        if let Some(p) = pct {
+            let detail = if let Some(secs) = obj["reset_in_seconds"]
+                .as_u64()
+                .or_else(|| obj["resetInSeconds"].as_u64())
+            {
+                format!("{}% · reset in {}m", p, secs / 60)
+            } else {
+                format!("{}%", p)
+            };
+            quotas.insert(key.to_lowercase(), (p, detail));
+        }
+    };
+
+    if let Some(obj) = val.as_object() {
+        for section in ["models", "quotas", "buckets"] {
+            if let Some(map) = obj.get(section).and_then(|v| v.as_object()) {
+                for (k, v) in map {
+                    inspect_bucket(k, v);
+                }
+            } else if let Some(arr) = obj.get(section).and_then(|v| v.as_array()) {
+                for item in arr {
+                    let k = item["model"]
+                        .as_str()
+                        .or_else(|| item["id"].as_str())
+                        .or_else(|| item["name"].as_str())
+                        .unwrap_or("default");
+                    inspect_bucket(k, item);
+                }
+            }
+        }
+        inspect_bucket("default", &val);
+    }
+    quotas
+}
+
+fn fetch_agy_models_and_usage(agy_bin: &Path) -> Result<Vec<ModelSpec>, String> {
+    let out = std::process::Command::new(agy_bin)
+        .arg("models")
+        .output()
+        .map_err(|e| format!("Failed to run agy models: {}", e))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("agy models failed: {}", err.lines().next().unwrap_or("")));
+    }
+
+    let usage_out = std::process::Command::new(agy_bin)
+        .args(["usage", "--json"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    let quotas = parse_agy_usage_json(&usage_out);
+    let atom_limits = read_atom_limits_map();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut specs = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("Available")
+            || trimmed.starts_with("---")
+            || trimmed.starts_with("ID")
+        {
+            continue;
+        }
+        let cleaned = trimmed.trim_start_matches(['*', '-', '•', ' ']);
+        let parts: Vec<&str> = cleaned.split_whitespace().collect();
+        if parts.is_empty() {
+            continue;
+        }
+        let id = parts[0].trim_matches(|c| c == ',' || c == ':').to_string();
+        if id.len() < 3 || id.eq_ignore_ascii_case("model") {
+            continue;
+        }
+        let display = if parts.len() > 1 {
+            cleaned.to_string()
+        } else {
+            id.clone()
+        };
+        let norm_key = id.to_lowercase();
+        let (mut quota_pct, mut quota_detail) = quotas
+            .get(&norm_key)
+            .or_else(|| quotas.get("default"))
+            .cloned()
+            .map(|(p, d)| (Some(p), d))
+            .unwrap_or((None, "active".into()));
+
+        if let Some((true, _)) = atom_limits.get(&norm_key) {
+            quota_pct = Some(0);
+            quota_detail = "0% (rate limited)".into();
+        }
+
+        specs.push(ModelSpec {
+            short_name: short_model_name(&id),
+            display_name: display,
+            quota_pct,
+            quota_detail,
+            tier: "Antigravity account model".into(),
+            variant: variant_for_model_id(&id),
+            id,
+        });
+    }
+
+    if specs.is_empty() {
+        return Err("agy models returned no parseable models".into());
+    }
+    Ok(specs)
+}
+
+pub fn sync_models_and_limits(
+    cfg: &ProviderConfig,
+    agy_bin: Option<&Path>,
+) -> (Vec<ModelSpec>, String) {
+    let mut synced = Vec::new();
+    let mut notes = Vec::new();
+    let atom_limits = read_atom_limits_map();
+
+    // 1. Check active OpenAI / llama-server / Ollama endpoint
+    match resolve_backend(cfg, agy_bin) {
+        ResolvedBackend::OpenAi {
+            base_url,
+            api_key,
+            label,
+            ..
+        } => {
+            let url = format!("{}/models", base_url.trim_end_matches('/'));
+            let mut req = ureq::get(&url).timeout(Duration::from_secs(3));
+            if !api_key.is_empty() {
+                req = req.set("Authorization", &format!("Bearer {}", api_key));
+            }
+            if let Ok(resp) = req.call()
+                && let Ok(val) = resp.into_json::<Value>()
+                && let Some(data) = val["data"].as_array()
+            {
+                for item in data.iter().take(20) {
+                    if let Some(id) = item["id"].as_str() {
+                        synced.push(ModelSpec {
+                            id: id.to_string(),
+                            display_name: id.to_string(),
+                            short_name: short_model_name(id),
+                            quota_pct: None,
+                            quota_detail: "local · ∞".into(),
+                            tier: format!("Live from {}", label),
+                            variant: variant_for_model_id(id),
+                        });
+                    }
+                }
+                if !synced.is_empty() {
+                    notes.push(format!("{} ({} models)", label, synced.len()));
+                }
+            }
+        }
+        ResolvedBackend::Gemini { api_key, .. } => {
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models?key={}",
+                api_key
+            );
+            if let Ok(resp) = ureq::get(&url).timeout(Duration::from_secs(4)).call()
+                && let Ok(val) = resp.into_json::<Value>()
+                && let Some(arr) = val["models"].as_array()
+            {
+                for item in arr {
+                    let supports_gen = item["supportedGenerationMethods"]
+                        .as_array()
+                        .map(|m| m.iter().any(|x| x.as_str() == Some("generateContent")))
+                        .unwrap_or(false);
+                    if !supports_gen {
+                        continue;
+                    }
+                    if let Some(raw_name) = item["name"].as_str() {
+                        let id = raw_name.strip_prefix("models/").unwrap_or(raw_name).to_string();
+                        let display = item["displayName"].as_str().unwrap_or(&id).to_string();
+                        synced.push(ModelSpec {
+                            short_name: short_model_name(&id),
+                            display_name: display,
+                            quota_pct: None,
+                            quota_detail: "Gemini API".into(),
+                            tier: "Live Gemini API".into(),
+                            variant: variant_for_model_id(&id),
+                            id,
+                        });
+                    }
+                }
+                if !synced.is_empty() {
+                    notes.push(format!("Gemini API ({} models)", synced.len()));
+                }
+            }
+        }
+        _ => {}
+    }
+
+    // 2. Also query `agy models` + `agy usage --json` when available
+    if let Some(bin) = agy_bin {
+        match fetch_agy_models_and_usage(bin) {
+            Ok(agy_specs) => {
+                notes.push(format!("agy ({} models)", agy_specs.len()));
+                for sp in agy_specs {
+                    if !synced.iter().any(|s| s.id == sp.id) {
+                        synced.push(sp);
+                    }
+                }
+            }
+            Err(e) => {
+                notes.push(e);
+            }
+        }
+    }
+
+    if synced.is_empty() {
+        synced = ModelSpec::defaults();
+        // Overlay real hook limits.json onto fallback list if any
+        for sp in &mut synced {
+            if let Some((true, _)) = atom_limits.get(&sp.id.to_lowercase()) {
+                sp.quota_pct = Some(0);
+                sp.quota_detail = "0% (rate limited)".into();
+            }
+        }
+        if notes.is_empty() {
+            notes.push("No live model endpoint reachable; using fallback list".into());
+        }
+    } else {
+        synced.push(ModelSpec {
+            id: "quota-exhausted-demo".into(),
+            display_name: "Quota Sleep Test (0% Demo)".into(),
+            short_name: "Sleep 0%".into(),
+            quota_pct: Some(0),
+            quota_detail: "0%".into(),
+            tier: "Quota Sleep Demo (Atom Zzz)".into(),
+            variant: TintMode::Sleep,
+        });
+    }
+
+    (synced, notes.join(" · "))
 }

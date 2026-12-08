@@ -113,63 +113,63 @@ impl AgentMode {
 
 #[derive(Debug, Clone)]
 pub struct ModelSpec {
-    pub id: &'static str,
-    pub display_name: &'static str,
-    pub short_name: &'static str,
-    pub quota_pct: u8,
-    pub tier: &'static str,
+    pub id: String,
+    pub display_name: String,
+    pub short_name: String,
+    pub quota_pct: Option<u8>,
+    pub quota_detail: String,
+    pub tier: String,
     pub variant: TintMode,
 }
 
 impl ModelSpec {
+    pub fn is_exhausted(&self) -> bool {
+        self.quota_pct == Some(0)
+    }
+
+    pub fn quota_badge(&self) -> String {
+        match self.quota_pct {
+            Some(p) => format!("{}%", p),
+            None => self.quota_detail.clone(),
+        }
+    }
+
     pub fn defaults() -> Vec<Self> {
         vec![
             Self {
-                id: "gemini-4-hydrogen-high",
-                display_name: "Gemini 4 Hydrogen (High)",
-                short_name: "Hydrogen 4",
-                quota_pct: 94,
-                tier: "Deep Reasoning · 1M ctx",
+                id: "gemini-4-hydrogen-high".into(),
+                display_name: "Gemini 4 Hydrogen (High)".into(),
+                short_name: "Hydrogen 4".into(),
+                quota_pct: None,
+                quota_detail: "—".into(),
+                tier: "Default fallback · press Ctrl+M -> Sync".into(),
                 variant: TintMode::Hydrogen,
             },
             Self {
-                id: "gemini-4-neon",
-                display_name: "Gemini 4 Neon",
-                short_name: "Neon 4",
-                quota_pct: 82,
-                tier: "Balanced Coding · 1M ctx",
+                id: "gemini-4-neon".into(),
+                display_name: "Gemini 4 Neon".into(),
+                short_name: "Neon 4".into(),
+                quota_pct: None,
+                quota_detail: "—".into(),
+                tier: "Default fallback · press Ctrl+M -> Sync".into(),
                 variant: TintMode::Neon,
             },
             Self {
-                id: "gemini-4-carbon",
-                display_name: "Gemini 4 Carbon",
-                short_name: "Carbon 4",
-                quota_pct: 76,
-                tier: "Fast Iteration · 512k ctx",
+                id: "gemini-4-carbon".into(),
+                display_name: "Gemini 4 Carbon".into(),
+                short_name: "Carbon 4".into(),
+                quota_pct: None,
+                quota_detail: "—".into(),
+                tier: "Default fallback · press Ctrl+M -> Sync".into(),
                 variant: TintMode::Carbon,
             },
             Self {
-                id: "gemini-pro",
-                display_name: "Gemini Pro",
-                short_name: "Gemini Pro",
-                quota_pct: 64,
-                tier: "Architect · High Precision",
-                variant: TintMode::Orchestrator,
-            },
-            Self {
-                id: "gemini-flash",
-                display_name: "Gemini Flash",
-                short_name: "Flash",
-                quota_pct: 100,
-                tier: "Ultra-Fast · Low Latency",
-                variant: TintMode::None,
-            },
-            Self {
-                id: "quota-exhausted-demo",
-                display_name: "Gemini Ultra (0% Quota Test)",
-                short_name: "Exhausted 0%",
-                quota_pct: 0,
-                tier: "Quota Sleep Demo (Atom Zzz)",
+                id: "quota-exhausted-demo".into(),
+                display_name: "Quota Sleep Test (0% Demo)".into(),
+                short_name: "Sleep 0%".into(),
+                quota_pct: Some(0),
+                quota_detail: "0%".into(),
+                tier: "Quota Sleep Demo (Atom Zzz)".into(),
                 variant: TintMode::Sleep,
             },
         ]
